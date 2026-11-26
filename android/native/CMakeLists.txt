@@ -1,0 +1,79 @@
+# libacrecomp.so: portable runtime + lifted AssassinsCreed_Dx9.exe + D3D9 bridge over DXVK
+# for arm64-v8a. Built locally (tools/build_android_so.sh); the result is copied into
+# app/src/main/jniLibs and is never committed (derived from the game).
+cmake_minimum_required(VERSION 3.22)
+project(acrecomp C CXX)
+set(AC_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+set(PCRECOMP ${AC_ROOT}/third_party/pcrecomp)
+set(GEN_DIR "" CACHE PATH "generated recomp_*.c")
+set(DXVK_SOURCE ${AC_ROOT}/work/dxvk9-source CACHE PATH "prepared DXVK")
+file(GLOB RT_SOURCES CONFIGURE_DEPENDS ${AC_ROOT}/runtime/src/*.c)
+# RECOMP_CPU_STRUCT + RECOMP_CPU_TLS_SLOT=2: the guest machine state is one object per
+# thread, found through bionic's TLS_SLOT_APP (free for apps since Android 10).
+set(COMMON_DEFS RECOMP_STRICT_ICALL RECOMP_X87_WINDOW "RECOMP_TLS=__thread" RECOMP_CPU_STRUCT RECOMP_CPU_TLS_SLOT=2 RECOMP_FAST_DISPATCH)
+
+add_subdirectory(${AC_ROOT}/gfx/dxvk9 dxvk9)
+add_library(ac_d3d9 STATIC ${AC_ROOT}/gfx/d3d9/d3d9_bridge.cpp ${AC_ROOT}/gfx/d3d9/d3d9_glue.cpp)
+target_include_directories(ac_d3d9 PRIVATE ${AC_ROOT}/runtime/include ${PCRECOMP}/runtime/recomp32 ${AC_ROOT}/gfx/d3d9)
+target_link_libraries(ac_d3d9 PRIVATE ac_dxvk9)
+target_compile_definitions(ac_d3d9 PRIVATE ${COMMON_DEFS})
+target_compile_options(ac_d3d9 PRIVATE -O2 -g -w -fno-strict-aliasing -fsigned-char)
+set_property(TARGET ac_d3d9 PROPERTY POSITION_INDEPENDENT_CODE ON)
+
+file(GLOB GEN_SOURCES CONFIGURE_DEPENDS ${GEN_DIR}/recomp_*.c ${GEN_DIR}/extra/extra_recomp_*.c ${GEN_DIR}/bk/bk_recomp_*.c)
+set(GUEST_COLD_OPT "-O0" CACHE STRING "optimisation for the huge cold generated files")
+set(COLD_SOURCES "")
+if(EXISTS ${AC_ROOT}/config/cold_files.txt)
+  file(STRINGS ${AC_ROOT}/config/cold_files.txt COLD_LINES REGEX "^[a-z]")
+  foreach(c ${COLD_LINES})
+    string(STRIP "${c}" c)
+    if(EXISTS ${GEN_DIR}/${c})
+      list(APPEND COLD_SOURCES ${GEN_DIR}/${c})
+    endif()
+  endforeach()
+endif()
+list(REMOVE_ITEM GEN_SOURCES ${COLD_SOURCES})
+add_library(ac_guest OBJECT ${GEN_SOURCES})
+target_include_directories(ac_guest PRIVATE ${PCRECOMP}/runtime/recomp32 ${GEN_DIR} ${GEN_DIR}/extra ${GEN_DIR}/bk)
+target_compile_definitions(ac_guest PRIVATE ${COMMON_DEFS} RECOMP_LOCAL_REGS "RECOMP_MEM_QUAL=")
+set(GUEST_OPT "-O1" CACHE STRING "optimisation for generated code")
+# No unwind tables for the lifted C: nothing unwinds through guest frames.
+target_compile_options(ac_guest PRIVATE ${GUEST_OPT} -w -fwrapv -fno-strict-aliasing -ffp-contract=off -g0 -fvisibility=hidden
+    -fno-unwind-tables -fno-asynchronous-unwind-tables -include ${AC_ROOT}/runtime/include/guest_prelude.h)
+set_property(TARGET ac_guest PROPERTY POSITION_INDEPENDENT_CODE ON)
+# The files with the hottest lifted code (config/hot_files.txt, from a device profile) get a stronger
+# optimisation; the source property comes after the target options, so it wins.
+set(GUEST_HOT_OPT "-O2" CACHE STRING "optimisation for the hottest generated files (empty = GUEST_OPT)")
+if(EXISTS ${AC_ROOT}/config/hot_files.txt AND NOT GUEST_HOT_OPT STREQUAL "")
+  file(STRINGS ${AC_ROOT}/config/hot_files.txt HOT_LINES REGEX "^[a-z]")
+  foreach(h ${HOT_LINES})
+    string(STRIP "${h}" h)
+    if(EXISTS ${GEN_DIR}/${h})
+      set_source_files_properties(${GEN_DIR}/${h} PROPERTIES COMPILE_OPTIONS "${GUEST_HOT_OPT}")
+    endif()
+  endforeach()
+endif()
+# Huge, cold generated files (config/cold_files.txt: 50-250 MB of C each) get their own object
+# library, compiled with GUEST_COLD_OPT and one at a time (ninja pool "cold"): next to the other
+# compile jobs the biggest one was OOM-killed.
+set_property(GLOBAL APPEND PROPERTY JOB_POOLS cold=1)
+set(COLD_OBJS "")
+if(COLD_SOURCES)
+  add_library(ac_guest_cold OBJECT ${COLD_SOURCES})
+  target_include_directories(ac_guest_cold PRIVATE ${PCRECOMP}/runtime/recomp32 ${GEN_DIR} ${GEN_DIR}/extra ${GEN_DIR}/bk)
+  target_compile_definitions(ac_guest_cold PRIVATE ${COMMON_DEFS} RECOMP_LOCAL_REGS "RECOMP_MEM_QUAL=")
+  target_compile_options(ac_guest_cold PRIVATE ${GUEST_COLD_OPT} -w -fwrapv -fno-strict-aliasing -ffp-contract=off -g0 -fvisibility=hidden
+      -fno-unwind-tables -fno-asynchronous-unwind-tables -include ${AC_ROOT}/runtime/include/guest_prelude.h)
+  set_property(TARGET ac_guest_cold PROPERTY POSITION_INDEPENDENT_CODE ON)
+  set_property(TARGET ac_guest_cold PROPERTY JOB_POOL_COMPILE cold)
+  set(COLD_OBJS $<TARGET_OBJECTS:ac_guest_cold>)
+endif()
+
+add_library(acrecomp SHARED ${CMAKE_CURRENT_SOURCE_DIR}/jni_main.c ${RT_SOURCES} $<TARGET_OBJECTS:ac_guest> ${COLD_OBJS})
+target_include_directories(acrecomp PRIVATE ${AC_ROOT}/runtime/include ${PCRECOMP}/runtime/recomp32)
+target_compile_definitions(acrecomp PRIVATE ${COMMON_DEFS})
+# -fsigned-char: plain char is unsigned on arm64 but signed on the x86 hosts the runtime is developed on.
+target_compile_options(acrecomp PRIVATE -O2 -g -Wall -Wno-unused-parameter -Wno-missing-field-initializers -fno-strict-aliasing -fsigned-char)
+target_link_libraries(acrecomp PRIVATE ac_d3d9 ac_dxvk9 vulkan aaudio log android m)
+target_link_options(acrecomp PRIVATE "-Wl,-z,max-page-size=16384")
+set_target_properties(acrecomp PROPERTIES LINKER_LANGUAGE CXX)

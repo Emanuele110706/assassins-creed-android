@@ -1,0 +1,8 @@
+# Instruction hook sites: RECOMP_HOOK(va) is emitted before these instructions
+# (handlers: tm_hook_register in the runtime; with none registered they cost a call).
+0x00928F62 diag: call JudyLNext in the Judy copy loop (ac_game.c)
+0x00928F67 diag: after that call
+0x00928F1E diag: call JudyLFirst in the Judy copy loop (ac_game.c)
+0x00928F23 diag: after that call
+0x00928F4A diag: call JudyLIns
+0x00928F4F diag: after JudyLIns

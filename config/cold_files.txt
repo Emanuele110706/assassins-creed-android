@@ -1,0 +1,6 @@
+# Generated files compiled with GUEST_COLD_OPT (default -O0) instead of GUEST_OPT: hundreds of
+# overlapping ~47 KB alias-entry bodies of one huge function chain (0x0111xxxx-0x0112xxxx) make
+# them 50-110 MB of C; clang -O1 needs >9 GB and >15 min each. Not hot code.
+recomp_s04_0047.c
+recomp_s05_0000.c
+recomp_s04_0046.c

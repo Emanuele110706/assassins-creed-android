@@ -1,0 +1,3 @@
+# Functions the static discovery missed (indirect-only targets seen at run time); tools/extra_catalog.py
+011AB320 ICALL from 00FD2150 (host run 10)
+004744A0 ITAIL from 004721E0
