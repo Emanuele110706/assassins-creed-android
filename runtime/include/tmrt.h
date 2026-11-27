@@ -151,6 +151,12 @@ void tm_eh_wrap(uint32_t va, void (*body)(void));
 void tm_eh_raise(uint32_t obj, uint32_t throwinfo, uint32_t from);
 
 /* ---------------------------------------------------------------- guest calls */
+/* Call a lifted function with fixed-base registers (x27=_mb, x28=_cpu on arm64). */
+#ifdef RECOMP_CPU_STRUCT
+void ac_call_lifted(recomp_func_t fn, recomp_cpu_t *cpu, uintptr_t mb);
+#else
+static inline void ac_call_lifted(recomp_func_t fn, void *cpu, uintptr_t mb) { (void)cpu; (void)mb; fn(); }
+#endif
 /* Call guest code at va with dword args (pushed right to left). Works for
  * cdecl and stdcall (esp is restored from a saved copy). Returns eax. */
 uint32_t tm_call_guest(uint32_t va, int nargs, ...);

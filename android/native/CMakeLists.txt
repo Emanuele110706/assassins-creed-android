@@ -10,14 +10,24 @@ set(DXVK_SOURCE ${AC_ROOT}/work/dxvk9-source CACHE PATH "prepared DXVK")
 file(GLOB RT_SOURCES CONFIGURE_DEPENDS ${AC_ROOT}/runtime/src/*.c)
 # RECOMP_CPU_STRUCT + RECOMP_CPU_TLS_SLOT=2: the guest machine state is one object per
 # thread, found through bionic's TLS_SLOT_APP (free for apps since Android 10).
-set(COMMON_DEFS RECOMP_STRICT_ICALL RECOMP_X87_WINDOW "RECOMP_TLS=__thread" RECOMP_CPU_STRUCT RECOMP_CPU_TLS_SLOT=2 RECOMP_FAST_DISPATCH)
+# RECOMP_FIXED_BASE: keep _cpu in x28 and _mb in x27 across lifted calls (-ffixed-x27 -ffixed-x28).
+set(COMMON_DEFS RECOMP_STRICT_ICALL RECOMP_X87_WINDOW "RECOMP_TLS=__thread" RECOMP_CPU_STRUCT RECOMP_CPU_TLS_SLOT=2 RECOMP_FAST_DISPATCH RECOMP_FIXED_BASE)
+
+# Strip NDK's default Cortex-A53 erratum 843419 linker workaround (inserts branch veneers across
+# the large lifted .text and hurts I-cache/ITLB on modern ARMv8.1+ SoCs).
+foreach(v CMAKE_SHARED_LINKER_FLAGS CMAKE_SHARED_LINKER_FLAGS_RELEASE CMAKE_EXE_LINKER_FLAGS)
+  if(DEFINED ${v})
+    string(REPLACE "-Wl,--fix-cortex-a53-843419" "" ${v} "${${v}}")
+    string(REPLACE "--fix-cortex-a53-843419" "" ${v} "${${v}}")
+  endif()
+endforeach()
 
 add_subdirectory(${AC_ROOT}/gfx/dxvk9 dxvk9)
 add_library(ac_d3d9 STATIC ${AC_ROOT}/gfx/d3d9/d3d9_bridge.cpp ${AC_ROOT}/gfx/d3d9/d3d9_glue.cpp)
 target_include_directories(ac_d3d9 PRIVATE ${AC_ROOT}/runtime/include ${PCRECOMP}/runtime/recomp32 ${AC_ROOT}/gfx/d3d9)
 target_link_libraries(ac_d3d9 PRIVATE ac_dxvk9)
 target_compile_definitions(ac_d3d9 PRIVATE ${COMMON_DEFS})
-target_compile_options(ac_d3d9 PRIVATE -O2 -g -w -fno-strict-aliasing -fsigned-char)
+target_compile_options(ac_d3d9 PRIVATE -O3 -march=armv8.1-a -fno-stack-protector -flto=thin -g -w -fno-strict-aliasing -fsigned-char)
 set_property(TARGET ac_d3d9 PROPERTY POSITION_INDEPENDENT_CODE ON)
 
 file(GLOB GEN_SOURCES CONFIGURE_DEPENDS ${GEN_DIR}/recomp_*.c ${GEN_DIR}/extra/extra_recomp_*.c ${GEN_DIR}/bk/bk_recomp_*.c)
@@ -35,10 +45,10 @@ endif()
 list(REMOVE_ITEM GEN_SOURCES ${COLD_SOURCES})
 add_library(ac_guest OBJECT ${GEN_SOURCES})
 target_include_directories(ac_guest PRIVATE ${PCRECOMP}/runtime/recomp32 ${GEN_DIR} ${GEN_DIR}/extra ${GEN_DIR}/bk)
-target_compile_definitions(ac_guest PRIVATE ${COMMON_DEFS} RECOMP_LOCAL_REGS "RECOMP_MEM_QUAL=")
+target_compile_definitions(ac_guest PRIVATE ${COMMON_DEFS} RECOMP_LOCAL_REGS RECOMP_FAST_CALLS "RECOMP_MEM_QUAL=")
 set(GUEST_OPT "-O1" CACHE STRING "optimisation for generated code")
 # No unwind tables for the lifted C: nothing unwinds through guest frames.
-target_compile_options(ac_guest PRIVATE ${GUEST_OPT} -w -fwrapv -fno-strict-aliasing -ffp-contract=off -g0 -fvisibility=hidden
+target_compile_options(ac_guest PRIVATE ${GUEST_OPT} -march=armv8.1-a -fno-stack-protector -ffixed-x27 -ffixed-x28 -w -fwrapv -fno-strict-aliasing -ffp-contract=off -g0 -fvisibility=hidden
     -fno-unwind-tables -fno-asynchronous-unwind-tables -include ${AC_ROOT}/runtime/include/guest_prelude.h)
 set_property(TARGET ac_guest PROPERTY POSITION_INDEPENDENT_CODE ON)
 # The files with the hottest lifted code (config/hot_files.txt, from a device profile) get a stronger
@@ -61,8 +71,8 @@ set(COLD_OBJS "")
 if(COLD_SOURCES)
   add_library(ac_guest_cold OBJECT ${COLD_SOURCES})
   target_include_directories(ac_guest_cold PRIVATE ${PCRECOMP}/runtime/recomp32 ${GEN_DIR} ${GEN_DIR}/extra ${GEN_DIR}/bk)
-  target_compile_definitions(ac_guest_cold PRIVATE ${COMMON_DEFS} RECOMP_LOCAL_REGS "RECOMP_MEM_QUAL=")
-  target_compile_options(ac_guest_cold PRIVATE ${GUEST_COLD_OPT} -w -fwrapv -fno-strict-aliasing -ffp-contract=off -g0 -fvisibility=hidden
+  target_compile_definitions(ac_guest_cold PRIVATE ${COMMON_DEFS} RECOMP_LOCAL_REGS RECOMP_FAST_CALLS "RECOMP_MEM_QUAL=")
+  target_compile_options(ac_guest_cold PRIVATE ${GUEST_COLD_OPT} -march=armv8.1-a -fno-stack-protector -ffixed-x27 -ffixed-x28 -w -fwrapv -fno-strict-aliasing -ffp-contract=off -g0 -fvisibility=hidden
       -fno-unwind-tables -fno-asynchronous-unwind-tables -include ${AC_ROOT}/runtime/include/guest_prelude.h)
   set_property(TARGET ac_guest_cold PROPERTY POSITION_INDEPENDENT_CODE ON)
   set_property(TARGET ac_guest_cold PROPERTY JOB_POOL_COMPILE cold)
@@ -73,7 +83,10 @@ add_library(acrecomp SHARED ${CMAKE_CURRENT_SOURCE_DIR}/jni_main.c ${RT_SOURCES}
 target_include_directories(acrecomp PRIVATE ${AC_ROOT}/runtime/include ${PCRECOMP}/runtime/recomp32)
 target_compile_definitions(acrecomp PRIVATE ${COMMON_DEFS})
 # -fsigned-char: plain char is unsigned on arm64 but signed on the x86 hosts the runtime is developed on.
-target_compile_options(acrecomp PRIVATE -O2 -g -Wall -Wno-unused-parameter -Wno-missing-field-initializers -fno-strict-aliasing -fsigned-char)
+target_compile_options(acrecomp PRIVATE -O2 -march=armv8.1-a -fno-stack-protector -g -Wall -Wno-unused-parameter -Wno-missing-field-initializers -fno-strict-aliasing -fsigned-char)
 target_link_libraries(acrecomp PRIVATE ac_d3d9 ac_dxvk9 vulkan aaudio log android m)
-target_link_options(acrecomp PRIVATE "-Wl,-z,max-page-size=16384")
+target_link_options(acrecomp PRIVATE "-flto=thin" "-Wl,--thinlto-jobs=12" "-Wl,--lto-O2" "-Wl,-z,max-page-size=16384")
+if(EXISTS ${AC_ROOT}/config/hot_order.txt)
+  target_link_options(acrecomp PRIVATE "-Wl,--symbol-ordering-file=${AC_ROOT}/config/hot_order.txt" "-Wl,--no-warn-symbol-ordering")
+endif()
 set_target_properties(acrecomp PROPERTIES LINKER_LANGUAGE CXX)

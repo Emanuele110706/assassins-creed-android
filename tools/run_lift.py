@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Assassin's Creed lift driver (adapted from nfsu2-recompiled, MIT; pcrecomp lift32)."""
+"""Assassin's Creed lift driver (adapted from nfsu2-recompiled, MIT; pcrecomp lift32)
 
 NFSU2 lift driver (pcrecomp lift32, global-register model).
 

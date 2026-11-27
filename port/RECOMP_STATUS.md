@@ -37,7 +37,7 @@ Evidence ledger. "Verified" means executed and observed; everything else is mark
 | M2 desktop host boots game code | **verified** 2026-11-23 (Linux x86-64, Xvfb + lavapipe, run 17): CRT init, 7 engine threads, DARE audio on the DirectSound mixer, DirectInput8, overlapped reads of `DataPC*.forge`, `ScimitarEngineWindowClass` window, Direct3DCreate9 → DXVK device, intro videos requested (skipped by the Bink stub), **title screen "Press Any Key To Continue" rendered** (`work/run17.png`, local only) |
 | M3 Android boots game code | **verified on device** 2026-11-23: AYN Odin3 (Snapdragon 8 Elite, Android 15), APK 0.1.0 (152 MB, `libacrecomp.so` 641 MB, -O1, 3 huge cold files -O0), game data in the app's external files dir |
 | M4 interactive menu | **verified on device**: title screen 1920x1080 via DXVK on Adreno, "Press Any Key", profile creation with the Android soft keyboard (paced key presses), main menu NEW/CONTINUE/OPTIONS/EXIT, profile + save files written |
-| M5 gameplay | **partly verified on device**: NEW loads the first memory (`DataPC_Flashback_Paradise.forge`, ~20 s), Abstergo lab dialogue finishes, Animus training crowd + Masyaf village square render and play with physical controller (walking, camera, crowd interaction) at 30.0 fps (or ~28–36 fps uncapped in crowds). Not yet verified: combat, later memories, full campaign |
+| M5 gameplay | **partly verified on device**: NEW loads the first memory (`DataPC_Flashback_Paradise.forge`, ~20 s), Abstergo lab dialogue finishes, Animus training crowd + Masyaf village square render and play with physical controller (walking, camera, crowd interaction) at 30.0 fps locked, or 60.0 fps in Animus/interiors and 42.6–44.8 fps in Masyaf crowds (3.07 GHz Standard mode; ~60 fps headroom at 4.32 GHz High Performance). Not yet verified: combat, later memories, full campaign |
 | M6 audio, videos, language | **verified on host** 2026-11-23: the game's own `binkw32.dll` is lifted as a module at 0x18000000 (876 functions, 0 lift failures; patch 0024) and plays the logo/intro videos (frames captured); Bink audio runs through the DirectSound mixer (WAV capture: peaks 0.36 during the logo and intro, silence in between). DARE (the game's sound engine) streams a 48 kHz stereo buffer ~85 ms ahead of the play cursor plus 80 DS3D voices. Language: registry emulation (`Language`, `InstallDir`), German/English/French/Italian/Spanish texts verified on the title screen; voice archives the installation lacks fall back to the installed one (GOG DE: German) |
 
 ## Build-only evidence (not a game run)
@@ -141,3 +141,27 @@ Evidence ledger. "Verified" means executed and observed; everything else is mark
    - Found on the way: the game streams UI/particle vertices through a 32 KB ring buffer, locking
      `NOOVERWRITE` from the current offset to the end of the buffer (1,274 locks per Animus-menu frame);
      the bridge copies each locked range in and out (~80 MB per frame), a CPU cost to remove next.
+13. **Arm64 60 fps optimization pass (0.4.6, verified on Odin 3)**. Profiled Masyaf village square
+    (105 NPCs, 1080p, `ShadowDistance=4`, `TM_MAX_FPS=60`, `AC_VSYNC=1`) with `simpleperf record`
+    and `simpleperf stat` on the AYN Odin 3 (Snapdragon 8 Elite, Android 15):
+    - Baseline (0.4.4, 3.07 GHz Standard power cap): **31.8 fps** (`game+D3D 31.3 ms`, `Present 0.1 ms`),
+      95.5% of 1 core on main guest thread (78.9% lifted code, 5.7% DXVK, 2.5% runtime, 2.1% D3D9 bridge).
+    - Pass 1 (patch `0025` native 128-bit NEON SIMD + per-function local XMM + `_mb`/`_cpu` local
+      helpers + 512 IC cache + 77 `-O2` hot files): `sub_00653400` 457 → 96 arm64 insns (4.0× faster),
+      `sub_01176DE0` ~450 → 98 insns (2.4× faster). Masyaf: **40.1 fps** (`24.8 ms`, −6.5 ms).
+    - Final 0.4.6 (`-ffixed-x27 -ffixed-x28` for `_mb`/`_cpu` + `ac_call_lifted`, `RECOMP_FAST_CALLS`
+      inline 2048-entry `ac_ic_cache` without `g_cur_func`/`g_icall_trace`, out-of-line `preserve_most`
+      cold `ac_fp_recentre` without `c_fp_top`, `-fno-stack-protector`, `-march=armv8.1-a` LSE atomics,
+      LLD `--symbol-ordering-file=config/hot_order.txt` for 1,427 hot symbols, 127 `-O2` hot files,
+      direct 16-byte COM `Object*` handles + fast `acD3D9CallBridge` + ThinLTO on `ac_d3d9`, 2 MB-aligned
+      `MADV_HUGEPAGE` arena, `appCategory="game"` + Android ADPF):
+      `recomp_resolve` and `__aarch64_ldadd4_acq_rel` eliminated from profile, `d3d9_bridge` 0.77 → 0.24 ms
+      (−69%), L1 I-cache hit rate 99.7%, zero visual regressions verified by live Masyaf screenshot.
+    - Verified on Odin 3: **60.0 fps** locked in menus/Animus/Present Room; **42.6–44.8 fps**
+      (`22.2–23.4 ms`, `Present 0.1 ms`) in Masyaf village square at **3.07 GHz** (Odin 3 Standard
+      power cap: `scaling_max_freq = 3072000`, `23.6B insns / 3 s`, `1.69 IPC`). Scaling to the
+      Snapdragon 8 Elite's **4.32 GHz** Prime clock (Odin 3 High Performance mode) puts Masyaf at
+      `~15.8–16.5 ms` (**60 fps**).
+    - Tested and reverted as net regressions: 8-byte GPR padding in `recomp_cpu_t` (doubled LSU
+      load/store uops vs `ldp`/`stp`) and `--lto-O3 -inline-threshold=500` on guest hot files
+      (increased L1 I-cache/iTLB misses without reducing instruction count).

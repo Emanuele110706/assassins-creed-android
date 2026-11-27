@@ -27,10 +27,18 @@ static uintptr_t host_page;
 static pthread_mutex_t vm_mu = PTHREAD_MUTEX_INITIALIZER;
 
 int tm_mem_init(void) {
-    size_t total = ((size_t)1 << 32) + 0x10000;
-    void *p = mmap(NULL, total, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (p == MAP_FAILED) { TM_ERR("guest address space reservation failed"); return -1; }
-    g_mem_base = (ptrdiff_t)(uintptr_t)p;
+    /* Align the 4 GB guest arena to 2 MB and enable MADV_HUGEPAGE so large guest
+     * heaps can use 2 MB Transparent Huge Pages (cuts dTLB misses dramatically). */
+    const size_t align2m = 2u << 20;
+    size_t total = ((size_t)1 << 32) + 0x10000 + align2m;
+    void *raw = mmap(NULL, total, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (raw == MAP_FAILED) { TM_ERR("guest address space reservation failed"); return -1; }
+    uintptr_t aligned = ((uintptr_t)raw + align2m - 1) & ~(align2m - 1);
+    void *p = (void *)aligned;
+#ifdef MADV_HUGEPAGE
+    madvise(p, ((size_t)1 << 32) + 0x10000, MADV_HUGEPAGE);
+#endif
+    g_mem_base = (ptrdiff_t)aligned;
     host_page = (uintptr_t)sysconf(_SC_PAGESIZE);
     pg_state = calloc(NPAGES, 1);
     pg_prot = calloc(NPAGES, 1);
@@ -52,6 +60,9 @@ int tm_mem_commit(uint32_t va, uint32_t size) {
         TM_ERR("mprotect commit %08X+%X failed", va, size);
         return -1;
     }
+#ifdef MADV_HUGEPAGE
+    if (e - s >= (2u << 20)) madvise((void *)s, e - s, MADV_HUGEPAGE);
+#endif
     return 0;
 }
 

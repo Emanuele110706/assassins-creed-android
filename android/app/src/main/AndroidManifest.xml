@@ -5,6 +5,7 @@
     <application
         android:label="AC Recomp"
         android:icon="@mipmap/ic_launcher"
+        android:appCategory="game"
         android:extractNativeLibs="true"
         android:largeHeap="true"
         android:usesCleartextTraffic="true"

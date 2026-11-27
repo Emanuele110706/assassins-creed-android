@@ -21,7 +21,7 @@
  * lifted code finds it through a word of the thread control block; that word is
  * set the first time a thread takes the machine lock (tm_cpu_bind). */
 #ifdef RECOMP_CPU_TLS_SLOT
-static __thread recomp_cpu_t t_cpu = RECOMP_CPU_INIT;
+static __thread recomp_cpu_t t_cpu __attribute__((aligned(64))) = RECOMP_CPU_INIT;
 static __thread char t_cpu_bound;
 void tm_cpu_bind(void) {
     if (t_cpu_bound) return;
@@ -277,6 +277,8 @@ void tm_add_override(uint32_t va, recomp_func_t fn) {
     if (g_override_count < TM_MAX_OVERRIDES) {
         g_overrides[g_override_count].va = va; g_overrides[g_override_count].fn = fn; g_override_count++;
         g_override_bloom[OVR_BIT(va) >> 6] |= 1ull << (OVR_BIT(va) & 63);
+        extern void ac_ic_cache_clear(void);
+        ac_ic_cache_clear();
     }
 }
 recomp_func_t recomp_lookup_manual(uint32_t va) {
@@ -303,12 +305,73 @@ static inline recomp_func_t import_for_caller(recomp_func_t f) {
     if (f && __builtin_expect(!t_holds, 0)) { t_pending_shim = f; return shim_relocked; }
     return f;
 }
+/* Direct-mapped L1 cache for indirect targets (2048 entries = 32 KB, fits L1d;
+ * g_disp_hash is 4 MB and misses L1/L2 on random virtual calls). Hidden visibility
+ * allows lifted code (RECOMP_FAST_CALLS) to probe it inline via adrp+add without GOT. */
+#define IC_CACHE_BITS 11
+#define IC_CACHE_SIZE (1u << IC_CACHE_BITS)
+typedef struct { uint32_t va; recomp_func_t fn; } ac_ic_entry_t;
+__attribute__((visibility("hidden"))) ac_ic_entry_t ac_ic_cache[IC_CACHE_SIZE];
+void ac_ic_cache_clear(void) { memset(ac_ic_cache, 0, sizeof ac_ic_cache); }
+static inline uint32_t ic_slot(uint32_t va) { return ((va >> 4) ^ (va >> 13)) & (IC_CACHE_SIZE - 1u); }
+
+#if defined(RECOMP_X87_WINDOW) && defined(RECOMP_CPU_STRUCT)
+/* Out-of-line cold x87 window recentre (keeps sp & 7 unchanged so _fp_top = 128 - c_fp_sp). */
+#if defined(__aarch64__) && defined(__clang__)
+__attribute__((cold, noinline, preserve_most))
+#else
+__attribute__((cold, noinline))
+#endif
+void ac_fp_recentre(recomp_cpu_t *c) {
+    int to = ((RECOMP_X87_SLOTS / 2 - 4) & ~7) | (c->c_fp_sp & 7);
+    memmove(&c->c_st_win[to], &c->c_st_win[c->c_fp_sp], 8 * sizeof(double));
+    memmove(&c->c_st_i64_win[to], &c->c_st_i64_win[c->c_fp_sp], 8 * sizeof(int64_t));
+    c->c_fp_sp = to;
+}
+#endif
+
+#ifdef RECOMP_CPU_STRUCT
+#if defined(__aarch64__) && defined(RECOMP_FIXED_BASE)
+__attribute__((naked)) void ac_call_lifted(recomp_func_t fn, recomp_cpu_t *cpu, uintptr_t mb) {
+    __asm__ volatile(
+        "stp x29, x30, [sp, #-32]!\n\t"
+        "stp x27, x28, [sp, #16]\n\t"
+        "mov x29, sp\n\t"
+        "mov x28, x1\n\t"
+        "mov x27, x2\n\t"
+        "blr x0\n\t"
+        "ldp x27, x28, [sp, #16]\n\t"
+        "ldp x29, x30, [sp], #32\n\t"
+        "ret\n\t"
+    );
+}
+#else
+void ac_call_lifted(recomp_func_t fn, recomp_cpu_t *cpu, uintptr_t mb) { (void)cpu; (void)mb; fn(); }
+#endif
+#endif
+
 recomp_func_t recomp_resolve(uint32_t va) {
     recomp_func_t f;
-    if ((g_override_bloom[OVR_BIT(va) >> 6] >> (OVR_BIT(va) & 63) & 1) && (f = recomp_lookup_manual(va)) != NULL) return f;
-    if (va >= TM_SHIM_BASE) return import_for_caller(recomp_lookup_import(va));
-    if ((f = recomp_lookup(va)) != NULL) return f;
-    return import_for_caller(recomp_lookup_import(va));
+    uint32_t slot = ic_slot(va);
+    if (__builtin_expect(g_override_count != 0, 0) &&
+        (g_override_bloom[OVR_BIT(va) >> 6] >> (OVR_BIT(va) & 63) & 1) &&
+        (f = recomp_lookup_manual(va)) != NULL) {
+        if (t_holds) { ac_ic_cache[slot].va = va; ac_ic_cache[slot].fn = f; }
+        return f;
+    }
+    if (__builtin_expect(t_holds && ac_ic_cache[slot].va == va, 1)) return ac_ic_cache[slot].fn;
+    if (va >= TM_SHIM_BASE) {
+        f = recomp_lookup_import(va);
+        if (f && t_holds) { ac_ic_cache[slot].va = va; ac_ic_cache[slot].fn = f; }
+        return import_for_caller(f);
+    }
+    if ((f = recomp_lookup(va)) != NULL) {
+        if (t_holds) { ac_ic_cache[slot].va = va; ac_ic_cache[slot].fn = f; }
+        return f;
+    }
+    f = recomp_lookup_import(va);
+    if (f && t_holds) { ac_ic_cache[slot].va = va; ac_ic_cache[slot].fn = f; }
+    return import_for_caller(f);
 }
 
 /* Run a lifted function outside the machine lock: self-contained computation
@@ -316,9 +379,9 @@ recomp_func_t recomp_resolve(uint32_t va) {
  * says why that is sound). Nested use and callers that do not hold the lock
  * simply call through. */
 void tm_free_region(recomp_func_t fn) {
-    if (!t_holds) { fn(); return; }
+    if (!t_holds) { ac_call_lifted(fn, RECOMP_CPU_GLOBAL, (uintptr_t)g_mem_base); return; }
     tm_machine_unlock();
-    fn();
+    ac_call_lifted(fn, RECOMP_CPU_GLOBAL, (uintptr_t)g_mem_base);
     tm_machine_lock();
 }
 
@@ -466,7 +529,7 @@ uint32_t tm_call_guest_v(uint32_t va, int nargs, const uint32_t *args) {
     uint32_t saved_func = g_cur_func;
     for (int i = nargs - 1; i >= 0; i--) { g_esp -= 4; wr32(g_esp, args[i]); }
     g_esp -= 4; wr32(g_esp, RECOMP_RETADDR);
-    fn();
+    ac_call_lifted(fn, RECOMP_CPU_GLOBAL, (uintptr_t)g_mem_base);
     uint32_t r = g_eax;
     g_esp = saved_esp; g_ebp = saved_ebp; g_ebx = saved_ebx; g_esi = saved_esi; g_edi = saved_edi;
     g_cur_func = saved_func;

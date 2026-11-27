@@ -39,8 +39,9 @@ with or endorsed by Ubisoft or GOG.
 Playable, experimental. Verified on device (**AYN Odin 3**, Snapdragon 8 Elite / Adreno 830,
 Android 15): Bink intro videos, title screen, profile creation with soft keyboard, Animus main
 menu, saves, Abstergo lab dialogue with 3D audio, Animus training tutorial, and walking/camera in
-the Masyaf village square at 30.0 fps (or uncapped up to 60 fps, dropping to ~30 fps in dense
-crowds). Details and evidence: [`port/RECOMP_STATUS.md`](port/RECOMP_STATUS.md).
+the Masyaf village square at 30.0 fps locked, or 60.0 fps in menus/Animus/interiors and
+42–45 fps in dense Masyaf crowds on Standard power mode (3.07 GHz; ~60 fps in High Performance
+mode at 4.32 GHz). Details and evidence: [`port/RECOMP_STATUS.md`](port/RECOMP_STATUS.md).
 
 Not yet verified end to end: combat, free-running across later memories, and full-campaign
 completion. Devices with Mali GPUs have DXVK workarounds in place but are untested.
@@ -81,8 +82,8 @@ What `build.sh` does (in Docker; details in `tools/build_all.sh`):
 4. **lifts** x86 → C: 8 shards of `AssassinsCreed_Dx9.exe`, the extra functions, and `binkw32.dll`
    (876 functions) into `gen/` (stays on your machine)
 5. prepares DXVK D3D9 for Android and compiles its built-in SPIR-V shaders
-6. compiles `libacrecomp.so` for `arm64-v8a` with the Android NDK (27 hot files at `-O2`, 3 huge
-   cold files at `-O0` one at a time, the rest at `-O1`)
+6. compiles `libacrecomp.so` for `arm64-v8a` with the Android NDK (127 hot files at `-O2` with
+   profile-guided symbol ordering, 3 huge cold files at `-O0` one at a time, the rest at `-O1`)
 7. packages and signs the APK with Gradle (the key stays in `work/` and is reused by later builds,
    so updates install over the previous version)
 
@@ -121,8 +122,8 @@ saves.
 - **Videos and audio:** Bink intro/logo videos decoded natively by statically recompiled
   `binkw32.dll`; DARE sound engine and Bink audio mixed through a DirectSound 8 software mixer with
   3D positioning over AAudio (with automatic recovery if Android switches audio routes).
-- **Frame rate:** 30 fps (default, matching the original target) or 60 fps (fluctuates to ~30 fps
-  in dense crowds), always presented with VSync.
+- **Frame rate:** 30 fps (default, matching the original target) or 60 fps (60 fps in interiors/menus;
+  42–45 fps in dense crowds on Odin 3 Standard mode, ~60 fps in High Performance mode), always presented with VSync.
 
 ## What doesn't work / known limitations
 

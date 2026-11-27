@@ -39,8 +39,9 @@ Projekt steht in keiner Verbindung zu Ubisoft oder GOG.
 Spielbar, experimentell. Auf dem Gerät verifiziert (**AYN Odin 3**, Snapdragon 8 Elite / Adreno
 830, Android 15): Bink-Introvideos, Titelbildschirm, Profilerstellung mit Bildschirmtastatur,
 Animus-Hauptmenü, Spielstände, Abstergo-Labor-Dialog mit 3D-Audio, Animus-Training sowie Laufen und
-Kamera auf dem Dorfplatz von Masyaf mit 30,0 fps (oder offen bis 60 fps, in großen Menschenmengen
-~30 fps). Details und Nachweise (englisch): [`port/RECOMP_STATUS.md`](port/RECOMP_STATUS.md).
+Kamera auf dem Dorfplatz von Masyaf mit stabilen 30,0 fps — bzw. 60,0 fps in Menüs/Animus/Innenräumen
+und 42–45 fps in großen Menschenmengen im Standard-Modus (3,07 GHz; ~60 fps im High-Performance-Modus
+bei 4,32 GHz). Details und Nachweise (englisch): [`port/RECOMP_STATUS.md`](port/RECOMP_STATUS.md).
 
 Noch nicht durchgängig getestet: Kämpfe, Klettern/Parcours in späteren Erinnerungen und ein
 kompletter Durchlauf. Geräte mit Mali-GPUs sind ungetestet.
@@ -81,8 +82,8 @@ Was `build.sh` macht (in Docker; Details in `tools/build_all.sh`):
 4. **Liften:** x86 → C in 8 Teilen für `AssassinsCreed_Dx9.exe`, Zusatzfunktionen und `binkw32.dll`
    (876 Funktionen) nach `gen/` (bleibt lokal)
 5. DXVK-D3D9 für Android vorbereiten und die eingebauten SPIR-V-Shader bauen
-6. `libacrecomp.so` für `arm64-v8a` mit dem Android-NDK kompilieren (27 heiße Dateien mit `-O2`, 3
-   riesige kalte Dateien nacheinander mit `-O0`, der Rest mit `-O1`)
+6. `libacrecomp.so` für `arm64-v8a` mit dem Android-NDK kompilieren (127 heiße Dateien mit `-O2`
+   inkl. profilgesteuerter Symbol-Sortierung, 3 riesige kalte Dateien nacheinander mit `-O0`, der Rest mit `-O1`)
 7. APK mit Gradle bauen und signieren (der Schlüssel bleibt in `work/` und wird bei späteren Builds
    wiederverwendet, sodass Updates über die alte Version installierbar sind)
 
@@ -121,8 +122,8 @@ Version, ohne Spieldaten oder Spielstände zu löschen.
 - **Videos und Ton:** Bink-Videos nativ über die statisch rekompilierte `binkw32.dll`;
   DARE-Soundengine und Bink-Ton über den DirectSound-8-Softwaremixer mit 3D-Positionierung auf
   AAudio (inkl. automatischer Wiederherstellung bei Audio-Routenwechsel).
-- **Bildrate:** 30 fps (Standard, wie das Original) oder 60 fps (fällt in großen Menschenmengen auf
-  ~30 fps), immer mit VSync.
+- **Bildrate:** 30 fps (Standard, wie das Original) oder 60 fps (60 fps in Menüs/Innenräumen;
+  42–45 fps in großen Menschenmengen im Odin-3-Standard-Modus, ~60 fps im High-Performance-Modus), immer mit VSync.
 
 ## Was nicht geht / Einschränkungen
 

@@ -104,7 +104,7 @@ void tm_eh_wrap(uint32_t va, void (*body)(void)) {
     a.va = va; a.esp = g_esp; a.up = t_top; a.funcinfo = 0; a.cont = 0; a.frame = 0;
     t_top = &a;
     if (setjmp(a.jb) == 0) {
-        body();
+        ac_call_lifted(body, RECOMP_CPU_GLOBAL, (uintptr_t)g_mem_base);
         t_top = a.up;
         return;
     }
@@ -115,7 +115,7 @@ void tm_eh_wrap(uint32_t va, void (*body)(void)) {
         g_ebp = a.frame;
         g_esp = rd32(a.frame - 0x10);
         t_top = &a;
-        if (setjmp(a.jb) == 0) { f(); break; }       /* another catch in the same call: loop */
+        if (setjmp(a.jb) == 0) { ac_call_lifted(f, RECOMP_CPU_GLOBAL, (uintptr_t)g_mem_base); break; }       /* another catch in the same call: loop */
     }
     t_top = a.up;
 }

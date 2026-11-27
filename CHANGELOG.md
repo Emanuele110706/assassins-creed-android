@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.4.6 — 2026-11-27
+- Major arm64 performance pass (Masyaf village square crowd on AYN Odin 3 at 3.07 GHz Standard
+  mode: **31.8 → 42.6–44.8 fps**, `31.3 → 22.2–23.3 ms/frame`, **+35% FPS / −8.1 ms**; Animus &
+  interiors locked at **60.0 fps**; reaches **60 fps** in Masyaf with the Odin 3 High Performance
+  4.32 GHz profile):
+  - Native 128-bit NEON SIMD codegen (`V128` vector union ops) and per-function local XMM registers
+    in `pcrecomp` (patch `0025`, cuts hot matrix/frustum functions like `sub_00653400` from 457 → 96
+    arm64 instructions, 4.0× faster).
+  - Pinned guest CPU state (`x28`) and memory base (`x27`) across all lifted functions
+    (`-ffixed-x27 -ffixed-x28` + `ac_call_lifted` trampoline), eliminating `mrs TPIDR_EL0` stalls
+    and GOT loads on every lifted call.
+  - Release-mode `RECOMP_FAST_CALLS` (inline 2048-entry L1 indirect-call cache without per-call
+    `g_cur_func` / `g_icall_trace` writes), out-of-line `preserve_most` cold `ac_fp_recentre`
+    without `c_fp_top` read-modify-writes, `-fno-stack-protector`, and `-march=armv8.1-a` LSE atomics.
+  - Profile-guided LLD symbol ordering (`config/hot_order.txt`, 1,427 hot symbols packed contiguously
+    at the front of `.text`) and expanded `-O2` hot file set (`config/hot_files.txt`, 127 files).
+  - Direct O(1) COM handle pointer lookup in `d3d9_bridge.cpp`, `try/catch`-free fast path + ThinLTO
+    on `ac_d3d9` (D3D9 bridge time −69%, `0.77 → 0.24 ms/frame`), 2 MB-aligned `MADV_HUGEPAGE` guest
+    arena, `android:appCategory="game"` and Android ADPF (`APerformanceHintManager`) session hints.
+- Fixed a docstring syntax error in `tools/run_lift.py`.
+
 ## 0.4.5 — 2026-11-26
 - Start screen, import dialogs, settings and touch pad localized in English, German, French,
   Italian and Spanish; follows the device language and switches live from Settings → Language.

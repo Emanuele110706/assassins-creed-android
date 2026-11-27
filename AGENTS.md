@@ -21,7 +21,7 @@ No Wine/Box64/emulator.
 - `host/` Linux x86-64 debug host (Xvfb + lavapipe), `android/` app (package `ch.plum.acrecomp`).
 - `port/catalog/` compressed address-only function maps (`tools/catalog_pack.py`).
 - `tools/run_lift.py` catalog/lift driver, `tools/lift_dll.py` DLL lifter (`binkw32.dll` at `0x18000000`),
-  `tools/patches/pcrecomp/` lifter patches (0001–0024 + `TREE` verification hash).
+  `tools/patches/pcrecomp/` lifter patches (0001–0025 + `TREE` verification hash).
 - Status/evidence ledger: `port/RECOMP_STATUS.md` (keep current; separate host-verified vs device-verified).
 
 ## Build
@@ -42,5 +42,6 @@ No Wine/Box64/emulator.
 - The EXE has no relocations: seeds come from RTTI, vtables, exports, TLS callbacks and data pointers.
 - `config/cold_files.txt`: 3 huge generated files (50–250 MB of C) compile at `-O0` in a ninja pool
   of depth 1 (`cold=1`); at `-O1` clang needs >20 GB RAM each.
-- `config/hot_files.txt`: 27 hottest generated files compile at `-O2`.
+- `config/hot_files.txt`: 127 hottest generated files compile at `-O2`; `config/hot_order.txt` packs
+  1,427 hot symbols contiguously at the front of `.text` via LLD `--symbol-ordering-file`.
 - Lifter bugs: use the Unicorn oracle (`tools/diag/replay.py`, snapshots from `runtime/src/ac_game.c` hooks).

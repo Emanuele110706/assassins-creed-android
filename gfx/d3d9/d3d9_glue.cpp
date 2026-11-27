@@ -20,6 +20,11 @@
 #include <thread>
 #include <mutex>
 #include <condition_variable>
+#ifdef __ANDROID__
+#include <dlfcn.h>
+#include <unistd.h>
+#include <sys/syscall.h>
+#endif
 #include "d3d9_bridge.h"
 extern "C" {
 #include "tmrt.h"
@@ -52,6 +57,43 @@ static bool g_paused = false;
  * (DXVK submission + waiting for a swap-chain image / vsync). */
 static uint64_t ft_now() { return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 static uint64_t ft_prev_end, ft_start, ft_cpu, ft_present, ft_win_start; static uint32_t ft_frames;
+#ifdef __ANDROID__
+/* Android ADPF (APerformanceHintManager, API 31+, resolved via dlsym so API 29 stays supported):
+ * tells the SoC PowerHAL our frame budget (16.67 ms at 60 fps) and actual CPU work time per frame
+ * so the governor boosts the Prime cluster instead of sitting at a low power cap. */
+static void adpf_report(uint64_t work_ns, int target_fps) {
+    struct APerformanceHintManager;
+    struct APerformanceHintSession;
+    using get_mgr_fn = APerformanceHintManager* (*)();
+    using create_fn  = APerformanceHintSession* (*)(APerformanceHintManager*, const int32_t*, size_t, int64_t);
+    using target_fn  = int (*)(APerformanceHintSession*, int64_t);
+    using report_fn  = int (*)(APerformanceHintSession*, int64_t);
+    static int init = 0;
+    static APerformanceHintSession* sess = nullptr;
+    static target_fn fn_target = nullptr;
+    static report_fn fn_report = nullptr;
+    static int64_t cur_target = 0;
+    int64_t want = (target_fps > 0 && target_fps < 60) ? (1000000000ll / target_fps) : 16666666ll;
+    if (!init) {
+        init = 1;
+        auto get_mgr = reinterpret_cast<get_mgr_fn>(dlsym(RTLD_DEFAULT, "APerformanceHint_getManager"));
+        auto create  = reinterpret_cast<create_fn>(dlsym(RTLD_DEFAULT, "APerformanceHint_createSession"));
+        fn_target    = reinterpret_cast<target_fn>(dlsym(RTLD_DEFAULT, "APerformanceHint_updateTargetWorkDuration"));
+        fn_report    = reinterpret_cast<report_fn>(dlsym(RTLD_DEFAULT, "APerformanceHint_reportActualWorkDuration"));
+        if (get_mgr && create && fn_report) {
+            if (auto* mgr = get_mgr()) {
+                int32_t tid = static_cast<int32_t>(syscall(SYS_gettid));
+                sess = create(mgr, &tid, 1, want);
+                cur_target = want;
+                TM_INFO("ADPF performance hint session %s (tid %d, target %.2f ms)", sess ? "active" : "unavailable", tid, want / 1e6);
+            }
+        }
+    }
+    if (!sess) return;
+    if (fn_target && want != cur_target) { fn_target(sess, want); cur_target = want; }
+    if (work_ns > 0 && work_ns < 500000000ull) fn_report(sess, static_cast<int64_t>(work_ns));
+}
+#endif
 static void before_present() {
     ft_start = ft_now();
     std::unique_lock<std::mutex> lk(g_pause_mu);
@@ -63,10 +105,14 @@ static void before_present() {
 }
 static void after_present() {
     g_presents.fetch_add(1, std::memory_order_relaxed);
+    uint64_t last_cpu_ns = 0;
     {
         static int on = -1; if (on < 0) { const char* e = getenv("AC_FRAME_LOG"); on = !(e && *e == '0'); }
         uint64_t end = ft_now();
-        if (ft_prev_end) { ft_cpu += ft_start - ft_prev_end; ft_present += end - ft_start; ft_frames++; }
+        if (ft_prev_end) {
+            last_cpu_ns = (ft_start > ft_prev_end) ? (ft_start - ft_prev_end) : 0;
+            ft_cpu += last_cpu_ns; ft_present += end - ft_start; ft_frames++;
+        }
         if (!ft_win_start) ft_win_start = end;
         if (on && end - ft_win_start >= 5000000000ull && ft_frames) {
             double s = (end - ft_win_start) / 1e9;
@@ -82,6 +128,9 @@ static void after_present() {
     static int fps = -1;
     if (fps < 0) { const char* e = getenv("TM_MAX_FPS"); fps = e ? atoi(e) : 0; if (g_max_fps.load() <= 0) g_max_fps = fps; }
     int limit = g_max_fps.load(std::memory_order_relaxed);
+#ifdef __ANDROID__
+    if (last_cpu_ns > 0) adpf_report(last_cpu_ns, limit);
+#endif
     static int vsync = -1; if (vsync < 0) { const char* e = getenv("AC_VSYNC"); vsync = e && *e == '1'; }
     if (limit <= 0 || (vsync && limit >= 60)) return;  /* vsync paces 60 fps itself; 30 fps adds the limiter */
     using clk = std::chrono::steady_clock;
@@ -190,7 +239,7 @@ static void dump_after(uint32_t kind, uint32_t method, const uint32_t* a, uint32
     if ((kind == 6 || kind == 7) && method == 11 && result == 0) g_dump_locks[a[0]] = {rd32(a[3]), a[2] ? a[2] : 256};
 }
 
-static void call_bridge(uint32_t kind, uint32_t method) {
+static __attribute__((noinline, cold)) void call_bridge_slow(uint32_t kind, uint32_t method) {
     const bool present = (kind == 2 && method == 17) || (kind == 13 && method == 3);
     if (g_trace < 0) { const char* e = getenv("AC_D3D_TRACE"); g_trace = e ? atoi(e) : 0; }
     if (present) { trace_frame(); dump_check_present(); before_present(); }
@@ -211,7 +260,19 @@ static void call_bridge(uint32_t kind, uint32_t method) {
     if (present) after_present();
 }
 
-template <uint32_t K, uint32_t M> static void thunk() { call_bridge(K, M); }
+__attribute__((visibility("hidden"))) void acD3D9CallBridge(uint32_t kind, uint32_t method) {
+    if (__builtin_expect((kind == 2 && method == 17) || (kind == 13 && method == 3) || g_trace != 0 || g_dump == 2, 0)) {
+        call_bridge_slow(kind, method);
+        return;
+    }
+    recomp_cpu_t* cpu = RECOMP_CPU_GLOBAL;
+    const uint32_t* args = reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(cpu->c_esp + 4u) + g_mem_base);
+    uint32_t count = 0;
+    cpu->c_eax = dispatchGuestD3D9(kMethodBase + (kind << 12) + (method << 4), args, &count);
+    cpu->c_esp += 4u + (count << 2);
+}
+
+template <uint32_t K, uint32_t M> static void thunk() { acD3D9CallBridge(K, M); }
 template <uint32_t K, uint32_t... M>
 static constexpr std::array<tm_shim_fn, sizeof...(M)> row(std::integer_sequence<uint32_t, M...>) { return {{&thunk<K, M>...}}; }
 template <uint32_t K> static const std::array<tm_shim_fn, kMaxMethods>& table() {

@@ -38,19 +38,28 @@ enum class Kind:uint32_t {D3D9=1,Device=2,Texture=3,Cube=4,Surface=5,VertexBuffe
     VertexShader=8,PixelShader=9,Declaration=10,StateBlock=11,Query=12,SwapChain=13,VolumeTexture=14,Volume=15};
 struct Object {IUnknown* native;Kind kind;uint32_t references=1;CompressedView compressed;uint32_t parent=0;uint32_t children=0;};
 std::unordered_map<uint32_t,Object> objects;
-// Nearly every call of a frame targets the same object (the device). Element
-// pointers of an unordered_map survive rehashing; only erasing an object
-// invalidates them, so retireGuestObject/shutdown drop this one-entry cache.
-uint32_t cachedObjectAddress=0;Object* cachedObject=nullptr;
-Object* findObject(uint32_t address){
-    if(address==cachedObjectAddress&&cachedObject)return cachedObject;
-    auto found=objects.find(address);if(found==objects.end())return nullptr;
-    cachedObjectAddress=address;cachedObject=&found->second;return cachedObject;
-}
-std::map<IUnknown*,uint32_t> addresses;
+// Each guest COM object is a 16-byte allocation: [0]=vtable, [4]=magic, [8]=Object*.
+// Direct pointer lookup avoids hashing/collisions on every SetTexture/SetShader/Draw.
+// std::unordered_map guarantees element pointer stability across inserts and rehashes;
+// retireGuestObject clears the magic word before freeing.
+constexpr uint32_t kObjMagic=0xAC0D3D91u;
+uint32_t fastDevAddr=0;
+IDirect3DDevice9* fastDev=nullptr;
 void* guestBase;
 uint32_t (*allocateGuest)(uint32_t);
 void (*freeGuest)(uint32_t);
+inline void clearObjCache(){fastDevAddr=0;fastDev=nullptr;}
+static inline __attribute__((always_inline)) Object* findObject(uint32_t address){
+    if(__builtin_expect(!address,0))return nullptr;
+    auto* p=static_cast<uint8_t*>(guestBase)+address;
+    uint32_t magic;std::memcpy(&magic,p+4,4);
+    if(__builtin_expect(magic==kObjMagic,1)){
+        Object* obj;std::memcpy(&obj,p+8,8);
+        return obj;
+    }
+    auto found=objects.find(address);return found==objects.end()?nullptr:&found->second;
+}
+std::map<IUnknown*,uint32_t> addresses;
 // Dynamic vertex/index buffers (AC_VB_SHADOW, default on): a persistent guest copy per buffer and a
 // host mirror of what was last written to the native buffer. A lock hands out the guest copy without
 // allocating or copying; the unlock writes back only the 64-byte chunks that changed (or that are
@@ -71,9 +80,14 @@ uint32_t wrap(IUnknown* native,Kind kind){
     if(!native)return 0;auto previous=addresses.find(native);if(previous!=addresses.end()){++objects.at(previous->second).references;return previous->second;}
     static constexpr uint32_t sizes[]={0,17,119,22,22,17,14,14,5,5,5,6,8,10,22,11};
     uint32_t count=sizes[static_cast<uint32_t>(kind)];
-    uint32_t table=allocateGuest(count*4),object=allocateGuest(4);
+    uint32_t table=allocateGuest(count*4),object=allocateGuest(16);
     for(uint32_t i=0;i<count;++i)write(table+i*4,acD3D9MethodVA(static_cast<uint32_t>(kind),i));
-    write(object,table);objects.emplace(object,Object{native,kind});addresses.emplace(native,object);return object;
+    write(object,table);
+    auto [it,inserted]=objects.emplace(object,Object{native,kind});
+    Object* ptr=&it->second;
+    uint8_t* op=static_cast<uint8_t*>(guestBase)+object;
+    std::memcpy(op+4,&kObjMagic,4);std::memcpy(op+8,&ptr,8);
+    addresses.emplace(native,object);return object;
 }
 // The guest handle's kind decides the interface: D3D9 interfaces form single
 // inheritance chains from IUnknown, so once the kind matches, static_cast is
@@ -91,15 +105,16 @@ template<class T>bool kindMatches(Kind kind){
     else return false;
 }
 template<class T>T* nativeObject(uint32_t address){
-    if(!address)return nullptr;auto found=objects.find(address);if(found==objects.end())throw std::runtime_error("Invalid D3D9 resource handle");
-    if(kindMatches<T>(found->second.kind))return static_cast<T*>(found->second.native);
-    auto native=dynamic_cast<T*>(found->second.native);if(!native)throw std::runtime_error("D3D9 resource interface mismatch");return native;
+    if(!address)return nullptr;Object* entry=findObject(address);if(!entry)throw std::runtime_error("Invalid D3D9 resource handle");
+    if(kindMatches<T>(entry->kind))return static_cast<T*>(entry->native);
+    auto native=dynamic_cast<T*>(entry->native);if(!native)throw std::runtime_error("D3D9 resource interface mismatch");return native;
 }
 uint32_t wrapTexture(IDirect3DBaseTexture9* texture){if(!texture)return 0;switch(texture->GetType()){case D3DRTYPE_TEXTURE:return wrap(texture,Kind::Texture);case D3DRTYPE_CUBETEXTURE:return wrap(texture,Kind::Cube);case D3DRTYPE_VOLUMETEXTURE:return wrap(texture,Kind::VolumeTexture);default:throw std::runtime_error("Unknown D3D9 base texture type");}}
 void retireGuestObject(uint32_t address){
-    cachedObjectAddress=0;cachedObject=nullptr;
+    if(address==fastDevAddr)clearObjCache();
     auto found=objects.find(address);if(found==objects.end())return;
-    uint32_t table;std::memcpy(&table,pointer(address),4);
+    uint8_t* op=static_cast<uint8_t*>(guestBase)+address;
+    uint32_t table,zero=0;std::memcpy(&table,op,4);std::memcpy(op+4,&zero,4);
     auto shadow=bufferShadows.find(address);if(shadow!=bufferShadows.end()){freeGuest(shadow->second.guest);bufferShadows.erase(shadow);}
     freeGuest(table);freeGuest(address);addresses.erase(found->second.native);objects.erase(found);
 }
@@ -225,7 +240,7 @@ void shutdownD3D9Bridge(){
     for(uint32_t kind=15;kind;--kind)for(auto it=objects.begin();it!=objects.end();){
         if(static_cast<uint32_t>(it->second.kind)!=kind){++it;continue;}
         auto object=it->second;for(uint32_t n=0;n<object.references;++n)object.native->Release();
-        cachedObjectAddress=0;cachedObject=nullptr;
+        clearObjCache();
         uint32_t table;std::memcpy(&table,pointer(it->first),4);freeGuest(table);freeGuest(it->first);addresses.erase(object.native);it=objects.erase(it);
     }
     surfaceRequested=false;surfaceAvailable=false;
@@ -259,18 +274,44 @@ void noteVertexDeclaration(const D3DVERTEXELEMENT9* elements){
 // lost and needing a reset, which the game handles as on Windows.
 bool deviceResetPending=false;
 uint32_t dispatchGuestD3D9(uint32_t token,const uint32_t* args,uint32_t* argumentCount){
-    uint32_t kind=(token-methodBase)/4096,method=((token-methodBase)%4096)/16;
+    uint32_t kind=(token-methodBase)>>12,method=((token-methodBase)&4095u)>>4;
+    // Fast path for the hot IDirect3DDevice9 per-draw/state methods (95%+ of all calls).
+    if(__builtin_expect(kind==2&&args[0]==fastDevAddr&&fastDev!=nullptr&&method>17,1)){
+        auto device=fastDev;
+        switch(method){
+        case 57:*argumentCount=3;return device->SetRenderState(static_cast<D3DRENDERSTATETYPE>(args[1]),args[2]);
+        case 65:*argumentCount=3;return device->SetTexture(args[1],nativeObject<IDirect3DBaseTexture9>(args[2]));
+        case 67:*argumentCount=4;return device->SetTextureStageState(args[1],static_cast<D3DTEXTURESTAGESTATETYPE>(args[2]),args[3]);
+        case 69:*argumentCount=4;return device->SetSamplerState(args[1],static_cast<D3DSAMPLERSTATETYPE>(args[2]),args[3]);
+        case 81:*argumentCount=4;return device->DrawPrimitive(static_cast<D3DPRIMITIVETYPE>(args[1]),args[2],args[3]);
+        case 82:*argumentCount=7;return device->DrawIndexedPrimitive(static_cast<D3DPRIMITIVETYPE>(args[1]),int32_t(args[2]),args[3],args[4],args[5],args[6]);
+        case 87:*argumentCount=2;return device->SetVertexDeclaration(nativeObject<IDirect3DVertexDeclaration9>(args[1]));
+        case 92:*argumentCount=2;return device->SetVertexShader(nativeObject<IDirect3DVertexShader9>(args[1]));
+        case 94:*argumentCount=4;return device->SetVertexShaderConstantF(args[1],static_cast<const float*>(pointer(args[2])),args[3]);
+        case 96:*argumentCount=4;return device->SetVertexShaderConstantI(args[1],static_cast<const int*>(pointer(args[2])),args[3]);
+        case 98:*argumentCount=4;return device->SetVertexShaderConstantB(args[1],static_cast<const BOOL*>(pointer(args[2])),args[3]);
+        case 100:*argumentCount=5;return device->SetStreamSource(args[1],nativeObject<IDirect3DVertexBuffer9>(args[2]),args[3],args[4]);
+        case 102:*argumentCount=3;return device->SetStreamSourceFreq(args[1],args[2]);
+        case 104:*argumentCount=2;return device->SetIndices(nativeObject<IDirect3DIndexBuffer9>(args[1]));
+        case 107:*argumentCount=2;return device->SetPixelShader(nativeObject<IDirect3DPixelShader9>(args[1]));
+        case 109:*argumentCount=4;return device->SetPixelShaderConstantF(args[1],static_cast<const float*>(pointer(args[2])),args[3]);
+        case 111:*argumentCount=4;return device->SetPixelShaderConstantI(args[1],static_cast<const int*>(pointer(args[2])),args[3]);
+        case 113:*argumentCount=4;return device->SetPixelShaderConstantB(args[1],static_cast<const BOOL*>(pointer(args[2])),args[3]);
+        default:break;
+        }
+    }
     Object* entry=findObject(args[0]);
-    if(!entry||static_cast<uint32_t>(entry->kind)!=kind){
+    if(__builtin_expect(!entry||static_cast<uint32_t>(entry->kind)!=kind,0)){
         NFS_RUNTIME_LOG(ANDROID_LOG_ERROR,"D3D9","Invalid D3D9 COM call object=%08x token=%08x kind=%u method=%u actualKind=%u",args[0],token,kind,method,
             entry?static_cast<uint32_t>(entry->kind):0);
         throw std::runtime_error("Invalid guest D3D9 COM object");
     }
     auto object=entry->native;
+    if(kind==2&&!fastDev){fastDevAddr=args[0];fastDev=static_cast<IDirect3DDevice9*>(object);}
     // Android may replace ANativeWindow after backgrounding, even at the same
     // pointer address. Override the destination with this surface generation so
     // DXVK recreates its presenter while keeping the game's device/resources.
-    if((kind==2&&method==17)||(kind==13&&method==3)){
+    if(__builtin_expect((kind==2&&method==17)||(kind==13&&method==3),0)){
         *argumentCount=kind==2?5:6;auto window=dxvkAndroidGetWindowHandle();
         if(!window||deviceResetPending)return D3DERR_DEVICELOST;
         auto source=static_cast<const RECT*>(pointer(args[1])),destination=static_cast<const RECT*>(pointer(args[2]));
@@ -281,8 +322,8 @@ uint32_t dispatchGuestD3D9(uint32_t token,const uint32_t* args,uint32_t* argumen
             static_cast<IDirect3DSwapChain9*>(object)->Present(source,destination,window,dirty,args[5]);
     }
     // Log the first calls of each method; tokens span 0x7e000000..0x7e00ffff.
-    static uint8_t methodCalls[4096];auto& calls=methodCalls[((token-methodBase)/16)&4095];
-    if(calls<3&&++calls)NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"D3D9","D3D9 COM kind=%u method=%u",kind,method);
+    static uint8_t methodCalls[4096];auto& calls=methodCalls[((token-methodBase)>>4)&4095];
+    if(__builtin_expect(calls<3,0)&&++calls)NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"D3D9","D3D9 COM kind=%u method=%u",kind,method);
     // Counts belong to the guest COM wrapper. DXVK texture subresources
     // delegate AddRef/Release to their parent texture, so native counts can
     // include ownership through a different guest object. Returning them made
