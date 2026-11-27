@@ -17,7 +17,8 @@ tm_image g_image;
 typedef struct {
     char key[160];        /* "dll!name", dll lower-case */
     char dll[64];
-    tm_shim_fn fn;        /* NULL = missing (strict stop when called) */
+    tm_shim_fn fn;        /* native host shim (void(void)); NULL if lifted or missing */
+    recomp_func_t lifted; /* lifted DLL export (recomp_func_t); NULL if native or missing */
 } shim_rec;
 
 static shim_rec *g_shims;          /* index = (va - TM_SHIM_BASE) / STRIDE */
@@ -84,10 +85,24 @@ void tm_register_shims(const tm_shim_def *defs, size_t count) {
         norm_dll(defs[i].dll, dll, sizeof dll);
         snprintf(key, sizeof key, "%s!%s", dll, defs[i].name);
         int k = shim_find(key);
-        if (k >= 0) g_shims[k].fn = defs[i].fn;
+        if (k >= 0) { g_shims[k].fn = defs[i].fn; g_shims[k].lifted = NULL; }
         else shim_add(dll, defs[i].name, defs[i].fn);
         known_add(dll);
     }
+    pthread_mutex_unlock(&g_shim_mu);
+}
+
+void tm_register_lifted_export(const char *dll_in, const char *name, recomp_func_t fn) {
+    char dll[64], key[160];
+    norm_dll(dll_in, dll, sizeof dll);
+    snprintf(key, sizeof key, "%s!%s", dll, name);
+    pthread_mutex_lock(&g_shim_mu);
+    shims_init();
+    int k = shim_find(key);
+    if (k < 0) k = shim_add(dll, name, NULL);
+    g_shims[k].fn = NULL;
+    g_shims[k].lifted = fn;
+    known_add(dll);
     pthread_mutex_unlock(&g_shim_mu);
 }
 
@@ -112,7 +127,7 @@ uint32_t tm_proc_address(const char *dll_in, const char *name) {
     shims_init();
     int k = shim_find(key);
     pthread_mutex_unlock(&g_shim_mu);
-    if (k < 0 || !g_shims[k].fn) return 0;
+    if (k < 0 || (!g_shims[k].fn && !g_shims[k].lifted)) return 0;
     return TM_SHIM_BASE + (uint32_t)k * TM_SHIM_STRIDE;
 }
 
@@ -150,19 +165,30 @@ static void missing_import(void) {
              tm_import_name(t_missing_va), g_cur_func, ARG(0), ARG(1), ARG(2), ARG(3));
 }
 
-recomp_func_t recomp_lookup_import(uint32_t va) {
+uintptr_t tm_lookup_import_tagged(uint32_t va) {
     if (va >= g_image.iat_lo && va < g_image.iat_hi) va = rd32(va);
     if (va >= TM_SHIM_BASE && va < TM_SHIM_BASE + g_nshims * TM_SHIM_STRIDE && (va - TM_SHIM_BASE) % TM_SHIM_STRIDE == 0) {
         shim_rec *r = &g_shims[(va - TM_SHIM_BASE) / TM_SHIM_STRIDE];
+        if (r->lifted) {
+            if (tm_log_level >= TM_LOG_TRACE) tm_log(TM_LOG_TRACE, "-> %s from %08X", r->key, g_cur_func);
+            return (uintptr_t)r->lifted;
+        }
         if (r->fn) {
             if (tm_log_level >= TM_LOG_TRACE) tm_log(TM_LOG_TRACE, "-> %s from %08X", r->key, g_cur_func);
-            return r->fn;
+            return (uintptr_t)r->fn | 1u;
         }
         t_missing_va = va;
-        return missing_import;
+        return (uintptr_t)missing_import | 1u;
     }
-    return NULL;
+    return 0;
 }
+
+#ifndef RECOMP_REG_ABI
+recomp_func_t recomp_lookup_import(uint32_t va) {
+    uintptr_t t = tm_lookup_import_tagged(va);
+    return (recomp_func_t)(t & ~(uintptr_t)1);
+}
+#endif
 
 /* ------------------------------------------------ PE loading */
 static uint32_t le32(const uint8_t *p) { return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24); }
@@ -333,8 +359,7 @@ static uint32_t load_module(const tm_lifted_module *m) {
             recomp_func_t fn = recomp_lookup(fva);
             if (!fn) { nmiss++; TM_WARN("lifted module %s: export %s at %08X was not lifted", m->dll, nm, fva); continue; }
             fn = tm_parallel_wrap_export(m->dll, nm, fn);     /* a few exports run outside the machine lock */
-            tm_shim_def d = { m->dll, strdup(nm), fn };
-            tm_register_shims(&d, 1);
+            tm_register_lifted_export(m->dll, nm, fn);
             nexp++;
         }
     }

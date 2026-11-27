@@ -21,7 +21,7 @@ No Wine/Box64/emulator.
 - `host/` Linux x86-64 debug host (Xvfb + lavapipe), `android/` app (package `ch.plum.acrecomp`).
 - `port/catalog/` compressed address-only function maps (`tools/catalog_pack.py`).
 - `tools/run_lift.py` catalog/lift driver, `tools/lift_dll.py` DLL lifter (`binkw32.dll` at `0x18000000`),
-  `tools/patches/pcrecomp/` lifter patches (0001–0025 + `TREE` verification hash).
+  `tools/patches/pcrecomp/` lifter patches (0001–0026 + `TREE` verification hash).
 - Status/evidence ledger: `port/RECOMP_STATUS.md` (keep current; separate host-verified vs device-verified).
 
 ## Build

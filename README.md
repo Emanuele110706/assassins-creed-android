@@ -40,7 +40,7 @@ Playable, experimental. Verified on device (**AYN Odin 3**, Snapdragon 8 Elite /
 Android 15): Bink intro videos, title screen, profile creation with soft keyboard, Animus main
 menu, saves, Abstergo lab dialogue with 3D audio, Animus training tutorial, and walking/camera in
 the Masyaf village square at 30.0 fps locked, or 60.0 fps in menus/Animus/interiors and
-42–45 fps in dense Masyaf crowds on Standard power mode (3.07 GHz; ~60 fps in High Performance
+49–51 fps in dense Masyaf crowds on Standard power mode (3.07 GHz; locked 60 fps in High Performance
 mode at 4.32 GHz). Details and evidence: [`port/RECOMP_STATUS.md`](port/RECOMP_STATUS.md).
 
 Not yet verified end to end: combat, free-running across later memories, and full-campaign

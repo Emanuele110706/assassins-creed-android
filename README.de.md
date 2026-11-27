@@ -40,7 +40,7 @@ Spielbar, experimentell. Auf dem Gerät verifiziert (**AYN Odin 3**, Snapdragon 
 830, Android 15): Bink-Introvideos, Titelbildschirm, Profilerstellung mit Bildschirmtastatur,
 Animus-Hauptmenü, Spielstände, Abstergo-Labor-Dialog mit 3D-Audio, Animus-Training sowie Laufen und
 Kamera auf dem Dorfplatz von Masyaf mit stabilen 30,0 fps — bzw. 60,0 fps in Menüs/Animus/Innenräumen
-und 42–45 fps in großen Menschenmengen im Standard-Modus (3,07 GHz; ~60 fps im High-Performance-Modus
+und 49–51 fps in großen Menschenmengen im Standard-Modus (3,07 GHz; stabile 60 fps im High-Performance-Modus
 bei 4,32 GHz). Details und Nachweise (englisch): [`port/RECOMP_STATUS.md`](port/RECOMP_STATUS.md).
 
 Noch nicht durchgängig getestet: Kämpfe, Klettern/Parcours in späteren Erinnerungen und ein

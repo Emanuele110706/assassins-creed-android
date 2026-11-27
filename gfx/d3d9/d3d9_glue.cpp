@@ -260,6 +260,50 @@ static __attribute__((noinline, cold)) void call_bridge_slow(uint32_t kind, uint
     if (present) after_present();
 }
 
+#ifdef RECOMP_REG_ABI
+__attribute__((visibility("hidden"))) recomp_regs_t acD3D9CallBridgeReg(
+    uint32_t l_eax, uint32_t l_ecx, uint32_t l_edx, uint32_t l_esp,
+    uint32_t l_ebx, uint32_t l_esi, uint32_t l_edi, uint32_t l_ebp,
+    uint32_t kind, uint32_t method) {
+    if (__builtin_expect((kind == 2 && method == 17) || (kind == 13 && method == 3) || g_trace != 0 || g_dump == 2, 0)) {
+        recomp_cpu_t* cpu = RECOMP_CPU_GLOBAL;
+        cpu->c_eax = l_eax; cpu->c_ecx = l_ecx; cpu->c_edx = l_edx; cpu->c_esp = l_esp;
+        cpu->c_ebx = l_ebx; cpu->c_esi = l_esi; cpu->c_edi = l_edi; cpu->c_ebp = l_ebp;
+        call_bridge_slow(kind, method);
+        recomp_regs_t r;
+        r.lo = recomp_v4u32{cpu->c_eax, cpu->c_ecx, cpu->c_edx, cpu->c_esp};
+        r.hi = recomp_v4u32{cpu->c_ebx, cpu->c_esi, cpu->c_edi, cpu->c_ebp};
+        return r;
+    }
+    const uint32_t* args = reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(l_esp + 4u) + g_mem_base);
+    uint32_t count = 0;
+    uint32_t res = dispatchGuestD3D9(kMethodBase + (kind << 12) + (method << 4), args, &count);
+    recomp_regs_t r;
+    r.lo = recomp_v4u32{res, l_ecx, l_edx, l_esp + 4u + (count << 2)};
+    r.hi = recomp_v4u32{l_ebx, l_esi, l_edi, l_ebp};
+    return r;
+}
+
+template <uint32_t K, uint32_t M> static recomp_regs_t thunk(
+    uint32_t a, uint32_t c, uint32_t d, uint32_t sp,
+    uint32_t b, uint32_t si, uint32_t di, uint32_t bp) {
+    return acD3D9CallBridgeReg(a, c, d, sp, b, si, di, bp, K, M);
+}
+template <uint32_t K, uint32_t... M>
+static constexpr std::array<recomp_func_t, sizeof...(M)> row(std::integer_sequence<uint32_t, M...>) { return {{&thunk<K, M>...}}; }
+template <uint32_t K> static const std::array<recomp_func_t, kMaxMethods>& table() {
+    static const auto t = row<K>(std::make_integer_sequence<uint32_t, kMaxMethods>{});
+    return t;
+}
+static recomp_func_t thunk_for(uint32_t kind, uint32_t method) {
+    switch (kind) {
+#define K(n) case n: return table<n>()[method];
+    K(1) K(2) K(3) K(4) K(5) K(6) K(7) K(8) K(9) K(10) K(11) K(12) K(13) K(14) K(15)
+#undef K
+    default: return nullptr;
+    }
+}
+#else
 __attribute__((visibility("hidden"))) void acD3D9CallBridge(uint32_t kind, uint32_t method) {
     if (__builtin_expect((kind == 2 && method == 17) || (kind == 13 && method == 3) || g_trace != 0 || g_dump == 2, 0)) {
         call_bridge_slow(kind, method);
@@ -287,6 +331,7 @@ static tm_shim_fn thunk_for(uint32_t kind, uint32_t method) {
     default: return nullptr;
     }
 }
+#endif
 
 static uint32_t g_vas[kKinds][kMaxMethods];
 extern "C" uint32_t acD3D9MethodVA(uint32_t kind, uint32_t method) {
@@ -294,9 +339,14 @@ extern "C" uint32_t acD3D9MethodVA(uint32_t kind, uint32_t method) {
     uint32_t& va = g_vas[kind][method];
     if (!va) {
         char name[64]; snprintf(name, sizeof name, "%s_%u", kKindNames[kind], method);
+#ifdef RECOMP_REG_ABI
+        tm_register_lifted_export("d3d9bridge.dll", name, thunk_for(kind, method));
+        va = tm_import_va("d3d9bridge.dll", name, 0);
+#else
         tm_shim_def d = {"d3d9bridge.dll", strdup(name), thunk_for(kind, method)};
         tm_register_shims(&d, 1);
         va = tm_import_va("d3d9bridge.dll", d.name, 0);
+#endif
     }
     return va;
 }

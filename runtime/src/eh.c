@@ -99,7 +99,7 @@ static void unwind_to(uint32_t rn, uint32_t fi, int32_t target) {
     }
 }
 
-void tm_eh_wrap(uint32_t va, void (*body)(void)) {
+void tm_eh_wrap(uint32_t va, recomp_func_t body) {
     eh_anchor a;
     a.va = va; a.esp = g_esp; a.up = t_top; a.funcinfo = 0; a.cont = 0; a.frame = 0;
     t_top = &a;
@@ -119,6 +119,22 @@ void tm_eh_wrap(uint32_t va, void (*body)(void)) {
     }
     t_top = a.up;
 }
+
+#ifdef RECOMP_REG_ABI
+__attribute__((visibility("hidden")))
+recomp_regs_t tm_eh_wrap_reg(uint32_t va, recomp_func_t body,
+                             uint32_t a, uint32_t c, uint32_t d, uint32_t sp,
+                             uint32_t b, uint32_t si, uint32_t di, uint32_t bp) {
+    recomp_cpu_t *cpu = RECOMP_CPU_GLOBAL;
+    cpu->c_eax = a; cpu->c_ecx = c; cpu->c_edx = d; cpu->c_esp = sp;
+    cpu->c_ebx = b; cpu->c_esi = si; cpu->c_edi = di; cpu->c_ebp = bp;
+    tm_eh_wrap(va, body);
+    recomp_regs_t r;
+    r.lo = (recomp_v4u32){ cpu->c_eax, cpu->c_ecx, cpu->c_edx, cpu->c_esp };
+    r.hi = (recomp_v4u32){ cpu->c_ebx, cpu->c_esi, cpu->c_edi, cpu->c_ebp };
+    return r;
+}
+#endif
 
 /* Called by RaiseException for a C++ exception. Returns only if no handler was found. */
 void tm_eh_raise(uint32_t obj, uint32_t ti, uint32_t from) {

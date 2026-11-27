@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.4.7 — 2026-11-27
+- Second arm64 performance pass (Masyaf village square crowd on AYN Odin 3 at 3.07 GHz Standard
+  mode: **42.6–44.8 → 48.8–51.1 fps**, `22.2–23.4 → 19.4–20.3 ms/frame`, **+57% FPS / −11.4 ms**
+  from 0.4.4; Animus/Present Room/menus locked at **60.0 fps** with **10× lower CPU load**,
+  `16.6 → 1.6 ms` `game+D3D`; ~14.2 ms / locked 60 fps in High Performance 4.32 GHz mode):
+  - **`RECOMP_REG_ABI` register-passing ABI** (patch `0026`): every lifted function receives all
+    8 x86 GPRs in ARM64 `w0..w7` and returns them as a 2-vector HVA (`v0, v1`), eliminating
+    per-call/per-return `_cpu` GPR memory traffic; `ac_call_lifted` loads `w0..w7` and stores
+    `stp q0, q1, [x28]`; lifted DLL exports (`binkw32.dll`, `d3d9bridge.dll`) separated cleanly
+    from native `void(void)` shims via bit-0 tagged `ac_ic_cache` pointers.
+  - **Direct `RECOMP_TAIL` sibling tail calls** (patch `0026`): 38,535 inter-function `jmp`/`jcc`
+    sites to lifted targets now emit direct tail branches (`b sub_...`) instead of indirect
+    dispatch, plus `xorps`/`xorpd`/`pxor reg, reg` XMM zero-idiom eliminating false entry loads.
+  - **Asynchronous `D3DQUERYTYPE_OCCLUSION::GetData`** (`gfx/d3d9/`): eliminates mid-frame
+    `D3DGETDATA_FLUSH` GPU pipeline stalls and the `sub_00AA40B0` `SwitchToThread()` spin-loop
+    by polling with `flags = 0` and returning the last completed GPU pixel count when still in
+    flight (`AC_SYNC_QUERY=1` restores synchronous stall).
+  - **Zero-syscall `tm_machine_yield()`** for `SwitchToThread` / `Sleep(0)` / `tm_yield_hook`
+    (hands off only when another guest thread is actually queued for the machine lock; kernel
+    CPU share on the main thread dropped **8.10% → 0.85%**).
+  - **Register-ABI D3D9 COM thunks** (`acD3D9CallBridgeReg`) and hidden 11-instruction naked
+    ARM64 `ac_call_shim_reg` trampoline (`ac_call_shim_reg` dropped from 2.47% to <0.25%).
+
 ## 0.4.6 — 2026-11-27
 - Major arm64 performance pass (Masyaf village square crowd on AYN Odin 3 at 3.07 GHz Standard
   mode: **31.8 → 42.6–44.8 fps**, `31.3 → 22.2–23.3 ms/frame`, **+35% FPS / −8.1 ms**; Animus &

@@ -87,7 +87,15 @@ case 3:{*argumentCount=2;IDirect3DDevice9* result1=nullptr;HRESULT status=resour
 case 4:{*argumentCount=1;return resource->GetType();}
 case 5:{*argumentCount=1;return resource->GetDataSize();}
 case 6:{*argumentCount=2;return resource->Issue(static_cast<DWORD>(args[1]));}
-case 7:{*argumentCount=4;return resource->GetData(static_cast<void*>(pointer(args[1])),static_cast<DWORD>(args[2]),static_cast<DWORD>(args[3]));}
+case 7:{*argumentCount=4;
+    if(!syncQueryEnabled()&&args[1]&&args[2]==4&&resource->GetType()==D3DQUERYTYPE_OCCLUSION){
+        void* out=pointer(args[1]);
+        HRESULT hr=resource->GetData(out,4,0);
+        if(hr==S_OK){std::memcpy(&entry->lastQuery,out,4);return S_OK;}
+        if(hr==S_FALSE){std::memcpy(out,&entry->lastQuery,4);return S_OK;}
+        return hr;
+    }
+    return resource->GetData(static_cast<void*>(pointer(args[1])),static_cast<DWORD>(args[2]),static_cast<DWORD>(args[3]));}
 }}
 if(kind==13){auto resource=static_cast<IDirect3DSwapChain9*>(object);switch(method){
 case 3:{*argumentCount=6;return resource->Present(static_cast<const RECT*>(pointer(args[1])),static_cast<const RECT*>(pointer(args[2])),args[3]?hostWindow.load():nullptr,static_cast<const RGNDATA*>(pointer(args[4])),static_cast<DWORD>(args[5]));}

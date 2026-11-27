@@ -37,7 +37,7 @@ Evidence ledger. "Verified" means executed and observed; everything else is mark
 | M2 desktop host boots game code | **verified** 2026-11-23 (Linux x86-64, Xvfb + lavapipe, run 17): CRT init, 7 engine threads, DARE audio on the DirectSound mixer, DirectInput8, overlapped reads of `DataPC*.forge`, `ScimitarEngineWindowClass` window, Direct3DCreate9 → DXVK device, intro videos requested (skipped by the Bink stub), **title screen "Press Any Key To Continue" rendered** (`work/run17.png`, local only) |
 | M3 Android boots game code | **verified on device** 2026-11-23: AYN Odin3 (Snapdragon 8 Elite, Android 15), APK 0.1.0 (152 MB, `libacrecomp.so` 641 MB, -O1, 3 huge cold files -O0), game data in the app's external files dir |
 | M4 interactive menu | **verified on device**: title screen 1920x1080 via DXVK on Adreno, "Press Any Key", profile creation with the Android soft keyboard (paced key presses), main menu NEW/CONTINUE/OPTIONS/EXIT, profile + save files written |
-| M5 gameplay | **partly verified on device**: NEW loads the first memory (`DataPC_Flashback_Paradise.forge`, ~20 s), Abstergo lab dialogue finishes, Animus training crowd + Masyaf village square render and play with physical controller (walking, camera, crowd interaction) at 30.0 fps locked, or 60.0 fps in Animus/interiors and 42.6–44.8 fps in Masyaf crowds (3.07 GHz Standard mode; ~60 fps headroom at 4.32 GHz High Performance). Not yet verified: combat, later memories, full campaign |
+| M5 gameplay | **partly verified on device**: NEW loads the first memory (`DataPC_Flashback_Paradise.forge`, ~20 s), Abstergo lab dialogue finishes, Animus training crowd + Masyaf village square render and play with physical controller (walking, camera, crowd interaction) at 30.0 fps locked, or 60.0 fps in menus/Animus/interiors (`1.6 ms` CPU) and 48.8–51.1 fps in Masyaf crowds (3.07 GHz Standard mode; ~14.2 ms / 60 fps headroom at 4.32 GHz High Performance). Not yet verified: combat, later memories, full campaign |
 | M6 audio, videos, language | **verified on host** 2026-11-23: the game's own `binkw32.dll` is lifted as a module at 0x18000000 (876 functions, 0 lift failures; patch 0024) and plays the logo/intro videos (frames captured); Bink audio runs through the DirectSound mixer (WAV capture: peaks 0.36 during the logo and intro, silence in between). DARE (the game's sound engine) streams a 48 kHz stereo buffer ~85 ms ahead of the play cursor plus 80 DS3D voices. Language: registry emulation (`Language`, `InstallDir`), German/English/French/Italian/Spanish texts verified on the title screen; voice archives the installation lacks fall back to the installed one (GOG DE: German) |
 
 ## Build-only evidence (not a game run)
@@ -165,3 +165,24 @@ Evidence ledger. "Verified" means executed and observed; everything else is mark
     - Tested and reverted as net regressions: 8-byte GPR padding in `recomp_cpu_t` (doubled LSU
       load/store uops vs `ldp`/`stp`) and `--lto-O3 -inline-threshold=500` on guest hot files
       (increased L1 I-cache/iTLB misses without reducing instruction count).
+14. **Register-passing ABI, direct tail calls & async occlusion queries (0.4.7, verified on Odin 3)**:
+    - Patch `0026` (`RECOMP_REG_ABI` + direct `RECOMP_TAIL` + XMM zero-idiom): passes all 8 x86
+      GPRs in ARM64 `w0..w7` and returns them as a 2-vector HVA (`v0, v1`), converts 38,535
+      lifted tail jumps to direct sibling branches, and drops false entry loads on `xorps`/`pxor`
+      self-zeroing. Lifted DLL exports (`binkw32.dll`, `d3d9bridge.dll`) register separately via
+      `tm_register_lifted_export` and dispatch via bit-0 tagged `ac_ic_cache` pointers; native
+      `void(void)` shims go through a hidden 11-insn naked `ac_call_shim_reg` trampoline.
+    - `simpleperf -g` callgraph on Odin 3 exposed a mid-frame synchronous GPU stall: `sub_00AA40B0`
+      polled `IDirect3DQuery9::GetData(..., D3DGETDATA_FLUSH)` in a `SwitchToThread()` spin-loop,
+      burning 7.45% of main-thread cycles in kernel `sched_yield` plus mid-frame GPU flushes.
+      Polling `D3DQUERYTYPE_OCCLUSION` non-blocking (`flags = 0`, returning cached `Object::lastQuery`
+      when `S_FALSE`; `AC_SYNC_QUERY=1` opts out), replacing unconditional `sched_yield()` in
+      `SwitchToThread`/`Sleep(0)`/`tm_yield_hook` with waiter-aware `tm_machine_yield()`, and
+      moving D3D9 COM thunks onto `RECOMP_REG_ABI` (`acD3D9CallBridgeReg`) cut kernel overhead on
+      the main thread **8.10% → 0.85%** and removed `ac_call_shim_reg` (2.47% → <0.25%).
+    - Verified on Odin 3 (clean settled run without `simpleperf`, live Masyaf screenshot verified):
+      - Menus / Present Room / Animus: **60.0 fps** locked at **`1.6–1.8 ms`** `game+D3D`
+        (`Present 14.9 ms`, 10× lower CPU load vs `16.6 ms` before).
+      - Masyaf village square (105 NPCs, 1080p, `ShadowDistance=4`, 3.07 GHz Standard cap):
+        **48.8–51.1 fps** (`19.4–20.3 ms`, `Present 0.1 ms`, **+57% FPS / −11.4 ms** vs 0.4.4;
+        ~14.2 ms / locked 60 fps at 4.32 GHz High Performance).

@@ -11,7 +11,8 @@ file(GLOB RT_SOURCES CONFIGURE_DEPENDS ${AC_ROOT}/runtime/src/*.c)
 # RECOMP_CPU_STRUCT + RECOMP_CPU_TLS_SLOT=2: the guest machine state is one object per
 # thread, found through bionic's TLS_SLOT_APP (free for apps since Android 10).
 # RECOMP_FIXED_BASE: keep _cpu in x28 and _mb in x27 across lifted calls (-ffixed-x27 -ffixed-x28).
-set(COMMON_DEFS RECOMP_STRICT_ICALL RECOMP_X87_WINDOW "RECOMP_TLS=__thread" RECOMP_CPU_STRUCT RECOMP_CPU_TLS_SLOT=2 RECOMP_FAST_DISPATCH RECOMP_FIXED_BASE)
+# RECOMP_REG_ABI: pass all 8 x86 GPRs in w0..w7 and return them in v0,v1 HVA (no _cpu sync on calls/rets).
+set(COMMON_DEFS RECOMP_STRICT_ICALL RECOMP_X87_WINDOW "RECOMP_TLS=__thread" RECOMP_CPU_STRUCT RECOMP_CPU_TLS_SLOT=2 RECOMP_FAST_DISPATCH RECOMP_FIXED_BASE RECOMP_REG_ABI)
 
 # Strip NDK's default Cortex-A53 erratum 843419 linker workaround (inserts branch veneers across
 # the large lifted .text and hurts I-cache/ITLB on modern ARMv8.1+ SoCs).

@@ -179,12 +179,11 @@ def cmd_lift(exe, catalog, outdir, split=400, names_path=None, prefix="", shard=
         try:
             if a in overrides:
                 code = (f"/* OVERRIDE: {overrides[a]} */\n"
-                        f"void sub_{a:08X}(void) {{ recomp_func_t _f = recomp_lookup_manual(0x{a:08X}u);"
-                        f" if (_f) {{ _f(); return; }} RECOMP_UNIMPL(0x{a:08X}u, \"override missing\"); }}")
+                        f"RECOMP_FN_DEF(sub_{a:08X}) {{ RECOMP_OVERRIDE_STUB(0x{a:08X}u); }}")
                 stats["overridden"] += 1
             elif a in excluded:
                 code = (f"/* EXCLUDED: {excluded[a]} */\n"
-                        f"void sub_{a:08X}(void) {{ RECOMP_UNIMPL(0x{a:08X}u, \"excluded: not code\"); }}")
+                        f"RECOMP_FN_DEF(sub_{a:08X}) {{ RECOMP_UNIMPL(0x{a:08X}u, \"excluded: not code\"); RECOMP_RETURN_STUB(); }}")
                 stats["excluded"] += 1
             else:
                 f = rebuild(md, img, base, fd)
@@ -193,7 +192,7 @@ def cmd_lift(exe, catalog, outdir, split=400, names_path=None, prefix="", shard=
         except Exception as ex:  # noqa: BLE001
             failed.append((a, repr(ex)))
             code = (f"/* LIFT FAILED: {ex!r} */\n"
-                    f"void sub_{a:08X}(void) {{ RECOMP_UNIMPL(0x{a:08X}u, \"lift failed\"); }}")
+                    f"RECOMP_FN_DEF(sub_{a:08X}) {{ RECOMP_UNIMPL(0x{a:08X}u, \"lift failed\"); RECOMP_RETURN_STUB(); }}")
         for line in code.splitlines():
             if "RECOMP_UNIMPL(" in line:
                 key = line.split('RECOMP_UNIMPL(', 1)[1].split('"')[1].split()[0] if '"' in line else "?"
@@ -202,11 +201,10 @@ def cmd_lift(exe, catalog, outdir, split=400, names_path=None, prefix="", shard=
                     unimpl_sites[key].append(f"{a:08X}")
             if "RECOMP_ICALL(" in line: stats["icall_sites"] += 1
             if "RECOMP_ITAIL(" in line: stats["itail_sites"] += 1
-        if a in eh_wrap and code.count(f"void sub_{a:08X}(void) {{") == 1:
-            code = (code.replace(f"void sub_{a:08X}(void) {{", f"static void sub_{a:08X}_eh(void) {{")
+        if a in eh_wrap and code.count(f"RECOMP_FN_DEF(sub_{a:08X}) {{") == 1:
+            code = (code.replace(f"RECOMP_FN_DEF(sub_{a:08X}) {{", f"static RECOMP_FN_DEF(sub_{a:08X}_eh) {{")
                     + f"\n/* C++ try blocks ({eh_wrap[a]}): through the runtime's exception anchor */\n"
-                    + "extern void tm_eh_wrap(uint32_t va, void (*body)(void));\n"
-                    + f"void sub_{a:08X}(void) {{ tm_eh_wrap(0x{a:08X}u, sub_{a:08X}_eh); }}")
+                    + f"RECOMP_FN_DEF(sub_{a:08X}) {{ RECOMP_EH_WRAP(0x{a:08X}u, sub_{a:08X}_eh); }}")
             stats["eh_wrapped"] += 1
         if names.get(a):
             code = f"/* {names[a]} */\n" + code
@@ -226,8 +224,8 @@ def cmd_lift(exe, catalog, outdir, split=400, names_path=None, prefix="", shard=
             if not os.path.exists(path) or open(path).read() != text:
                 with open(path, "w", newline="\n") as fh:
                     fh.write(text)
-        hdr = ["/* AUTO-GENERATED. DO NOT EDIT. */\n#pragma once\n#include <stdint.h>\n"]
-        hdr += [f"void sub_{a:08X}(void);\n" for a in entries_all]
+        hdr = ["/* AUTO-GENERATED. DO NOT EDIT. */\n#pragma once\n#include <stdint.h>\n#include \"recomp_types.h\"\n"]
+        hdr += [f"RECOMP_FN_DECL(sub_{a:08X});\n" for a in entries_all]
         write_if_changed(os.path.join(outdir, f"{prefix}recomp_funcs.h"), "".join(hdr))
         dsp = [f'/* AUTO-GENERATED. DO NOT EDIT. */\n#include "recomp_types.h"\n#include "{prefix}recomp_funcs.h"\n\n',
                f"const recomp_dispatch_entry_t {prefix}recomp_dispatch_table[] = {{\n"]

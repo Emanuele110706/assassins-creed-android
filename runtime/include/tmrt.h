@@ -46,7 +46,7 @@ static inline void wr8(uint32_t va, uint8_t v)   { *(uint8_t *)G2H(va) = v; }
 #define TM_SHIM_MAX        0x10000u
 #define TM_HMOD_BASE       0x7F000000u   /* synthetic HMODULEs of shim modules   */
 
-void     tm_add_override(uint32_t va, recomp_func_t fn);   /* host replacement for one guest function (indirect calls) */
+void     tm_add_override(uint32_t va, recomp_shim_t fn);   /* host replacement for one guest function (indirect calls) */
 void     tm_free_region(recomp_func_t fn);        /* run fn outside the machine lock (see parallel.c) */
 int      tm_diag_on(void);                         /* TM_FRAME_LOG=<ms>: long-frame diagnostics */
 void     tm_diag_add(int kind, uint64_t ns);       /* 0 machine wait, 1 file reads (per thread) */
@@ -128,6 +128,9 @@ typedef struct {
 } tm_shim_def;
 
 void tm_register_shims(const tm_shim_def *defs, size_t count);
+void tm_register_lifted_export(const char *dll, const char *name, recomp_func_t fn);
+/* Tagged import lookup: bit 0 = 0 for lifted DLL export, bit 0 = 1 for native shim, 0 = none. */
+uintptr_t tm_lookup_import_tagged(uint32_t va);
 /* Synthetic guest VA for dll!name; creates a strict "missing" stub if absent. */
 uint32_t tm_import_va(const char *dll, const char *name, int create_missing);
 /* GetProcAddress semantics: 0 when not implemented. */
@@ -147,7 +150,7 @@ void tm_guards_register(void);         /* guards.c */
 /* hook sites (config/hooks.txt): fn(va) runs before the instruction at va */
 void tm_hook_register(uint32_t va, void (*fn)(uint32_t));
 /* C++ exceptions (eh.c) */
-void tm_eh_wrap(uint32_t va, void (*body)(void));
+void tm_eh_wrap(uint32_t va, recomp_func_t body);
 void tm_eh_raise(uint32_t obj, uint32_t throwinfo, uint32_t from);
 
 /* ---------------------------------------------------------------- guest calls */
@@ -167,6 +170,7 @@ uint32_t tm_call_guest_this(uint32_t va, uint32_t self, int nargs, ...);
 /* ---------------------------------------------------------------- machine lock */
 void tm_machine_lock(void);
 void tm_machine_unlock(void);
+int  tm_machine_yield(void);   /* hand off only if another guest thread is waiting (no sched_yield) */
 /* Release the machine around a blocking host operation. */
 #define TM_BLOCKING_BEGIN() tm_machine_unlock()
 #define TM_BLOCKING_END()   tm_machine_lock()

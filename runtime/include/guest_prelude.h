@@ -98,6 +98,15 @@ static inline __attribute__((always_inline)) double ac_fp_pop(recomp_cpu_t *c) {
 
 #ifdef RECOMP_FAST_CALLS
 /* Inline 2048-entry direct-mapped L1 indirect-call cache (defined in runtime/src/core.c). */
+#ifdef RECOMP_REG_ABI
+typedef struct { uint32_t va; uintptr_t tagged; } ac_ic_entry_t;
+extern __attribute__((visibility("hidden"))) ac_ic_entry_t ac_ic_cache[2048];
+static inline __attribute__((always_inline)) uintptr_t ac_resolve_inline_tagged(uint32_t va) {
+    uint32_t slot = ((va >> 4) ^ (va >> 13)) & 2047u;
+    if (__builtin_expect(ac_ic_cache[slot].va == va, 1)) return ac_ic_cache[slot].tagged;
+    return ac_resolve_tagged(va);
+}
+#else
 typedef struct { uint32_t va; recomp_func_t fn; } ac_ic_entry_t;
 extern __attribute__((visibility("hidden"))) ac_ic_entry_t ac_ic_cache[2048];
 static inline __attribute__((always_inline)) recomp_func_t ac_resolve_inline(uint32_t va) {
@@ -105,6 +114,7 @@ static inline __attribute__((always_inline)) recomp_func_t ac_resolve_inline(uin
     if (__builtin_expect(ac_ic_cache[slot].va == va, 1)) return ac_ic_cache[slot].fn;
     return recomp_resolve(va);
 }
+#endif
 #endif
 
 /* Must stay last: from here on (the lifted function bodies) the state pointer and the
@@ -137,6 +147,60 @@ static inline __attribute__((always_inline)) recomp_func_t ac_resolve_inline(uin
  * and resolve cached indirect targets inline without calling recomp_resolve(). */
 #undef RECOMP_ENTER
 #define RECOMP_ENTER(va) RECOMP_FLAGS_IN()
+#ifdef RECOMP_REG_ABI
+#undef RECOMP_CALL
+#define RECOMP_CALL(func) do { \
+    PUSH32(esp, RECOMP_RETADDR); \
+    RECOMP_FLAGS_OUT(); \
+    RECOMP_XMM_OUT(); \
+    recomp_regs_t _r = func(RECOMP_FN_ARGS); \
+    RECOMP_REGS_UNPACK(_r); \
+    RECOMP_XMM_IN(); \
+} while (0)
+#undef RECOMP_ICALL
+#define RECOMP_ICALL(target_va) do { \
+    uint32_t _va = (uint32_t)(target_va); \
+    uintptr_t _t = ac_resolve_inline_tagged(_va); \
+    if (__builtin_expect(_t != 0, 1)) { \
+        PUSH32(esp, RECOMP_RETADDR); \
+        RECOMP_FLAGS_OUT(); \
+        RECOMP_XMM_OUT(); \
+        recomp_regs_t _r; \
+        if (__builtin_expect((_t & 1u) == 0, 1)) { \
+            _r = ((recomp_func_t)_t)(RECOMP_FN_ARGS); \
+        } else { \
+            _r = ac_call_shim_reg(RECOMP_FN_ARGS, (recomp_shim_t)(_t & ~(uintptr_t)1)); \
+        } \
+        RECOMP_REGS_UNPACK(_r); \
+        RECOMP_XMM_IN(); \
+    } else { \
+        RECOMP_REGS_OUT(); \
+        RECOMP_MISS("ICALL", _va); \
+        RECOMP_REGS_IN(); \
+        eax = 0; \
+    } \
+} while (0)
+#undef RECOMP_ITAIL
+#define RECOMP_ITAIL(target_va) do { \
+    uint32_t _va = (uint32_t)(target_va); \
+    uintptr_t _t = ac_resolve_inline_tagged(_va); \
+    if (__builtin_expect(_t != 0, 1)) { \
+        RECOMP_FLAGS_OUT(); \
+        RECOMP_XMM_OUT(); \
+        if (__builtin_expect((_t & 1u) == 0, 1)) { \
+            return ((recomp_func_t)_t)(RECOMP_FN_ARGS); \
+        } \
+        return ac_call_shim_reg(RECOMP_FN_ARGS, (recomp_shim_t)(_t & ~(uintptr_t)1)); \
+    } else if (_va == RECOMP_RETADDR) { \
+        RECOMP_RETURN(); \
+    } else { \
+        RECOMP_REGS_OUT(); \
+        RECOMP_MISS("ITAIL", _va); \
+        RECOMP_REGS_IN(); \
+        RECOMP_RETURN(); \
+    } \
+} while (0)
+#else
 #undef RECOMP_CALL
 #define RECOMP_CALL(func) do { \
     PUSH32(esp, RECOMP_RETADDR); \
@@ -174,4 +238,5 @@ static inline __attribute__((always_inline)) recomp_func_t ac_resolve_inline(uin
         RECOMP_MISS("ITAIL", _va); \
     } \
 } while (0)
+#endif
 #endif
