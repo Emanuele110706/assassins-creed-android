@@ -31,6 +31,12 @@ target_compile_definitions(ac_d3d9 PRIVATE ${COMMON_DEFS})
 target_compile_options(ac_d3d9 PRIVATE -O3 -march=armv8.1-a -fno-stack-protector -flto=thin -g -w -fno-strict-aliasing -fsigned-char)
 set_property(TARGET ac_d3d9 PROPERTY POSITION_INDEPENDENT_CODE ON)
 
+# PREBUILT_GUEST: link the lifted game code from an archive made by tools/save_prebuilt.sh after
+# one full build, instead of compiling gen/ again (tools/quick_build.sh: only the runtime, the D3D9
+# bridge, DXVK and the app are rebuilt, in minutes).
+set(PREBUILT_GUEST "" CACHE FILEPATH "archive of the compiled lifted code (skips gen/)")
+set(GUEST_OBJS "")
+if(NOT PREBUILT_GUEST)
 file(GLOB GEN_SOURCES CONFIGURE_DEPENDS ${GEN_DIR}/recomp_*.c ${GEN_DIR}/extra/extra_recomp_*.c ${GEN_DIR}/bk/bk_recomp_*.c)
 set(GUEST_COLD_OPT "-O0" CACHE STRING "optimisation for the huge cold generated files")
 set(COLD_SOURCES "")
@@ -79,8 +85,14 @@ if(COLD_SOURCES)
   set_property(TARGET ac_guest_cold PROPERTY JOB_POOL_COMPILE cold)
   set(COLD_OBJS $<TARGET_OBJECTS:ac_guest_cold>)
 endif()
+set(GUEST_OBJS $<TARGET_OBJECTS:ac_guest> ${COLD_OBJS})
+endif()
 
-add_library(acrecomp SHARED ${CMAKE_CURRENT_SOURCE_DIR}/jni_main.c ${RT_SOURCES} $<TARGET_OBJECTS:ac_guest> ${COLD_OBJS})
+add_library(acrecomp SHARED ${CMAKE_CURRENT_SOURCE_DIR}/jni_main.c ${RT_SOURCES} ${GUEST_OBJS})
+if(PREBUILT_GUEST)
+  # every lifted function is reached through the dispatch tables, not by name: keep all members
+  target_link_libraries(acrecomp PRIVATE "-Wl,--whole-archive" "${PREBUILT_GUEST}" "-Wl,--no-whole-archive")
+endif()
 target_include_directories(acrecomp PRIVATE ${AC_ROOT}/runtime/include ${PCRECOMP}/runtime/recomp32)
 target_compile_definitions(acrecomp PRIVATE ${COMMON_DEFS})
 # -fsigned-char: plain char is unsigned on arm64 but signed on the x86 hosts the runtime is developed on.
