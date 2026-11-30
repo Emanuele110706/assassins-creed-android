@@ -499,6 +499,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         // Always present with vsync (FIFO); 30 fps adds the frame limiter on top. Without vsync
         // (MAILBOX) the Adreno 830 showed single frames with a checkerboard of stale tiles.
         if (!envs.contains(";AC_VSYNC=")) nativeSetEnv("AC_VSYNC", "1");
+        // Quest 3/3S (Adreno 740): async occlusion queries make objects flicker.
+        if (!envs.contains(";AC_SYNC_QUERY=")) nativeSetEnv("AC_SYNC_QUERY", "1");
         requestRefreshRate(surfaceHolderSurface());
         if (thermalCapFps > 0) nativeSetMaxFps(thermalCapFps);
         if (!envs.contains(";AC_LANGUAGE=")) nativeSetEnv("AC_LANGUAGE", Launcher.get(prefs, "lang"));
